@@ -1,0 +1,31 @@
+# ROS 2 / colcon
+build/
+install/
+log/
+rosbag2_*/
+*.bag
+*.db3
+*.mcap
+
+# Local experiments, profiles and downloads
+/local/
+*.local.yaml
+.env
+.env.local
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+*.rar
+
+# Python and editors
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.idea/
+.vscode/
+.DS_Store
