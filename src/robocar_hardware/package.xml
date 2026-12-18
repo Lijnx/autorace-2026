@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>robocar_hardware</name>
+  <version>0.1.0</version>
+  <description>Stationary camera and lidar diagnostics for the physical robocar.</description>
+  <maintainer email="team@example.org">AutoRace team</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>robocar_lane</exec_depend>
+  <exec_depend>sllidar_ros2</exec_depend>
+  <exec_depend>v4l2_camera</exec_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

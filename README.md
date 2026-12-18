@@ -46,6 +46,17 @@ bash tools/docker/wsl-gpu.sh headless:=true drive:=true
 
 Уберите `headless:=true` для запуска с окнами или `drive:=true` для просмотра без движения. Другие варианты запуска и управление трассой — в [инструкции к симулятору](docs/simulation.md).
 
+### Orange Pi 5 · диагностика без движения
+
+На подготовленной плате с Ubuntu 22.04 и Docker из корня проекта:
+
+```bash
+bash tools/robot/robot.sh build
+bash tools/robot/robot.sh preview
+```
+
+Второй SSH-сеанс: `bash tools/robot/robot.sh check`. Просмотр использует камеру и лидар, работает без сети контейнера и доступа к Pixhawk. Для проверки только камеры выберите `camera`, без датчиков — `offline`. [Установка, калибровка и SSH через NetBird](docs/hardware.md).
+
 ## Как устроен проект
 
 ```text
@@ -59,6 +70,7 @@ bash tools/docker/wsl-gpu.sh headless:=true drive:=true
 | Путь | Назначение |
 |---|---|
 | [src/robocar_lane](src/robocar_lane/) | Детектор, регулятор, защитная остановка, [параметры](src/robocar_lane/config/lane.yaml) и тесты |
+| [src/robocar_hardware](src/robocar_hardware/) | Бортовой запуск датчиков и диагностики, собирается отдельно в [Dockerfile.robot](tools/docker/Dockerfile.robot) |
 | [src/simulation](src/simulation/) | Модель робота, трасса, мост ROS ↔ Gazebo, адаптер команд и пульт |
 | [docs](docs/) | [Симуляция](docs/simulation.md), [план семи станций](docs/roadmap.md), [перенос на робота](docs/hardware.md) |
 | [tools](tools/) | Запуск в Docker и [оценка зазоров](tools/analysis/clearance.py) по записи поз |
