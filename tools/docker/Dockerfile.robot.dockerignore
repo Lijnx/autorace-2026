@@ -1,0 +1,10 @@
+**
+!tools/docker/robot-deps.sh
+!tools/docker/robot-entrypoint.sh
+!src/robocar_lane/**
+!src/robocar_hardware/**
+**/__pycache__
+**/.pytest_cache
+**/*.egg-info
+**/*.local.yaml
+src/robocar_hardware/COLCON_IGNORE

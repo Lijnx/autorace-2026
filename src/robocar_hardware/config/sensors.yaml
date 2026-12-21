@@ -1,0 +1,17 @@
+/camera/v4l2_camera:
+  ros__parameters:
+    video_device: /dev/video0
+    pixel_format: YUYV
+    image_size: [640, 480]
+    output_encoding: bgr8
+    camera_frame_id: camera_optical_frame
+
+/sllidar_node:
+  ros__parameters:
+    channel_type: serial
+    serial_port: /dev/ttyS0
+    serial_baudrate: 460800
+    frame_id: laser_frame
+    scan_mode: Standard
+    inverted: false
+    angle_compensate: true
