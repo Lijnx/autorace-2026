@@ -48,6 +48,8 @@ bash tools/docker/wsl-gpu.sh headless:=true drive:=true
 
 ### Orange Pi 5 · диагностика без движения
 
+[Что проверили на роботе и как продолжить с калибровки камеры](docs/robot-status.md)
+
 На подготовленной плате с Ubuntu 22.04 и Docker из корня проекта:
 
 ```bash
@@ -55,7 +57,7 @@ bash tools/robot/robot.sh build
 bash tools/robot/robot.sh preview
 ```
 
-Второй SSH-сеанс: `bash tools/robot/robot.sh check`. Просмотр использует камеру и лидар, работает без сети контейнера и доступа к Pixhawk. Для проверки только камеры выберите `camera`, без датчиков — `offline`. [Установка, калибровка и SSH через NetBird](docs/hardware.md).
+Второй SSH-сеанс: `bash tools/robot/robot.sh check 30` (замер за 30 с). Просмотр использует камеру и лидар, работает без сети контейнера и доступа к Pixhawk. Для проверки только камеры выберите `camera`, без датчиков — `offline`. Без калибровки `check` показывает частоты и завершается с кодом 1. [Установка, загрузка архивов через `fetch`, калибровка и SSH через NetBird](docs/hardware.md).
 
 ## Как устроен проект
 

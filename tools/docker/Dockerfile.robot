@@ -1,3 +1,6 @@
+# Optional local archive directory supplied with --build-context robot_sources=...
+FROM scratch AS robot_sources
+
 # Official ROS base, multi-arch manifest (linux/amd64, linux/arm64).
 FROM ros:lyrical-ros-base-resolute@sha256:2c189bf7c3778598c7e3146caaad8a5bef6c68a35994656ba1374248e8bab65f AS drivers
 
@@ -19,7 +22,8 @@ RUN --mount=type=cache,target=/var/cache/apt/archives,sharing=locked \
 # Course hardware stack, isolated from the team's frequently changing code.
 WORKDIR /opt/ardu_ws
 COPY tools/docker/robot-deps.sh /tmp/robot-deps.sh
-RUN bash /tmp/robot-deps.sh && rm /tmp/robot-deps.sh
+RUN --mount=type=bind,from=robot_sources,target=/archives \
+    bash /tmp/robot-deps.sh && rm /tmp/robot-deps.sh
 
 FROM drivers
 WORKDIR /ws

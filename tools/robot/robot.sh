@@ -6,24 +6,36 @@ cd "$repo"
 image=${ROBOT_IMAGE:-autorace-robot:lyrical}
 mode=${1:-help}
 case "$mode" in
+  fetch)
+    mkdir -p local/robot-sources
+    cd local/robot-sources
+    exec bash "$repo/tools/docker/robot-deps.sh" fetch
+    ;;
   build)
     if [[ -z ${UBUNTU_MIRROR+x} && -f local/ubuntu-mirror ]]; then
       export UBUNTU_MIRROR
       UBUNTU_MIRROR=$(<local/ubuntu-mirror)
     fi
-    exec docker build --build-arg UBUNTU_MIRROR -f tools/docker/Dockerfile.robot -t "$image" .
+    build_args=(--build-arg UBUNTU_MIRROR)
+    if [[ -d local/robot-sources ]]; then
+      build_args+=(--build-context robot_sources=local/robot-sources)
+    fi
+    exec docker build "${build_args[@]}" -f tools/docker/Dockerfile.robot -t "$image" .
     ;;
   check)
-    exec docker exec -i autorace-preview robot-entrypoint python3 - < tools/robot/check.py
+    exec docker exec -i autorace-preview robot-entrypoint python3 - "${2:-5}" < tools/robot/check.py
     ;;
   preview|camera|offline) ;;
   *)
-    echo "Usage: bash tools/robot/robot.sh {build|offline|camera|preview|check}" >&2
+    echo "Usage: bash tools/robot/robot.sh {fetch|build|offline|camera|preview|check}" >&2
     exit 2
     ;;
 esac
 
+# A single 640x480 BGR frame (921600 bytes) exceeds the default DDS segment.
+# Restrict this transport to the isolated container, including docker exec.
 flags=(--rm --init --pull never --name autorace-preview --network none --shm-size 256m
+  -e 'FASTDDS_BUILTIN_TRANSPORTS=SHM?sockets_size=8MB'
   --cap-drop ALL --security-opt no-new-privileges)
 args=(ros2 launch robocar_hardware preview.launch.py)
 if [[ -n ${ROS_DOMAIN_ID:-} ]]; then

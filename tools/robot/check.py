@@ -1,6 +1,7 @@
 """Read-only, bounded subscriber for the isolated preview container."""
 import math
 from pathlib import Path
+import sys
 import time
 
 import rclpy
@@ -10,6 +11,9 @@ from std_msgs.msg import String
 
 
 def main():
+    seconds = int(sys.argv[1]) if len(sys.argv) > 1 else 5
+    if not 1 <= seconds <= 120:
+        raise SystemExit('Duration must be between 1 and 120 seconds')
     if Path('/dev/ttyS3').exists():
         raise SystemExit('Pixhawk must be isolated during preview')
     rclpy.init()
@@ -34,7 +38,7 @@ def main():
         node.create_subscription(msg_type, name, lambda m, n=name: received(n, m),
                                  qos_profile_sensor_data)
 
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         rclpy.spin_once(node, timeout_sec=0.1)
         for topic in ('/cmd_vel', '/ap/cmd_vel'):
@@ -53,8 +57,10 @@ def main():
             ok = False
             continue
         hz = (len(times) - 1) * 1e9 / (times[-1] - times[0])
+        gap = max(b - a for a, b in zip(times, times[1:])) / 1e9
         age = (node.get_clock().now().nanoseconds - times[-1]) / 1e9
-        print(f'{name}: {len(times)} messages, {hz:.2f} Hz, last age {age:.3f} s')
+        print(f'{name}: {len(times)} messages, {hz:.2f} Hz, max gap {gap:.3f} s, '
+              f'last age {age:.3f} s')
         msg = last[name]
         if isinstance(msg, Image):
             print(f'  {msg.width}x{msg.height} {msg.encoding}')
