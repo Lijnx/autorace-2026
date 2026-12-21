@@ -8,7 +8,6 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
-
 def setup(context):
     def arg(name):
         return LaunchConfiguration(name).perform(context)
@@ -22,7 +21,6 @@ def setup(context):
         headless = arg('headless') == 'true'
         gz_args = '-r '
         if headless:
-            # With WSLg the server can render via GLX/D3D12 without a GUI.
             gz_args += '-s ' if os.environ.get('DISPLAY') else '-s --headless-rendering '
         actions.append(IncludeLaunchDescription(
             PythonLaunchDescriptionSource(path),
@@ -30,6 +28,14 @@ def setup(context):
                 'rviz': 'false' if headless else 'true',
                 'gz_args': gz_args + 'autorace_2026.sdf',
             }.items(),
+        ))
+        actions.append(Node(
+            package='lidar_perception', executable='fused_map', output='screen',
+            parameters=[{'use_sim_time': True}],
+        ))
+        actions.append(Node(
+            package='lidar_perception', executable='trajectory_planner', output='screen',
+            parameters=[{'use_sim_time': True, 'lookahead': 0.50}],
         ))
     actions.append(Node(
         package='robocar_lane', executable='lane_follower', output='screen',
@@ -39,7 +45,6 @@ def setup(context):
         }],
     ))
     return actions
-
 
 def generate_launch_description():
     config = os.path.join(get_package_share_directory('robocar_lane'), 'config', 'lane.yaml')

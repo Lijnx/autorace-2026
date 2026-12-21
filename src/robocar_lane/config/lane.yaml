@@ -1,28 +1,42 @@
 lane_follower:
   ros__parameters:
-    # base_footprint -> camera_link (metres; positive pitch looks down)
+    # Camera geometry (base_footprint -> camera_link)
     camera_xyz: [0.065, -0.00567, 0.103]
     camera_pitch: 0.20
-    roi_m: [0.12, 0.88, 0.68]  # near, far, half-width
+    roi_m: [0.12, 0.88, 0.68]
     lookahead_m: 0.32
     half_lane_m: 0.325
-    min_tape_m: 0.15           # longitudinal extent required for a boundary
+    min_tape_m: 0.15
     yellow_low: [13, 105, 145]
     yellow_high: [38, 255, 255]
     white_low: [0, 0, 205]
     white_high: [179, 70, 255]
-
+    # Camera steering
     speed: 0.10
     max_yaw_rate: 0.30
     kp: 2.0
     ki: 0.0
     kd: 0.0
-    integral_limit: 0.05  # max contribution, rad/s
-    trim: 0.0             # per-robot correction, rad/s
-
+    integral_limit: 0.05
+    trim: 0.0
+    # Sensor watchdog
     camera_timeout: 0.30
     scan_timeout: 0.35
-    laser_yaw: 3.141592653589793  # laser_frame points backwards
-    front_half_angle: 0.52        # rad
-    stop_range: 0.35              # m from the lidar
-    clear_range: 0.40             # hysteresis after obstacle detection
+    # LiDAR orientation
+    laser_yaw: 3.141592653589793
+    laser_x: -0.130
+    front_half_angle: 0.52
+    stop_range: 0.35
+    clear_range: 0.40
+    # Obstacle avoidance (map + planner)
+    avoid_trigger: 0.75
+    avoid_clear: 0.85
+    avoid_speed: 0.08
+    avoid_lookahead: 0.32
+    avoid_max_yaw: 0.45
+    path_timeout: 0.40
+    emergency_range: 0.18
+    obstacle_behind_x: -0.35
+    clear_hold: 0.60
+    trigger_persist: 0.35
+    pitch_rate_gate: 0.35
