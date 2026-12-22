@@ -48,7 +48,9 @@ bash tools/docker/wsl-gpu.sh headless:=true drive:=true
 
 ### Orange Pi 5 · диагностика без движения
 
-[Что проверили на роботе и как продолжить с калибровки камеры](docs/robot-status.md)
+[Что проверили на роботе](docs/robot-status.md) · [Стенд Pixhawk, запуск и останов](docs/hardware.md#стенд-pixhawk)
+
+**22 декабря, физический робот:** обнаружен Rover 4.6.2 с MAVLink 2 на 57 600 бод. Для управления через ROS нужен профиль преподавателя с XRCE-DDS. До обновления и приёмки привод остаётся заблокированным. `bash tools/robot/robot.sh probe` на подготовленном стенде пассивно проверяет UART3; код 2 означает, что найден MAVLink и запуск Agent запрещён. После обновления `start` запускает отдельный стенд без камеры, `status` проверяет связь. Ни одна из этих команд не включает двигатели.
 
 На подготовленной плате с Ubuntu 22.04 и Docker из корня проекта:
 
@@ -72,7 +74,7 @@ bash tools/robot/robot.sh preview
 | Путь | Назначение |
 |---|---|
 | [src/robocar_lane](src/robocar_lane/) | Детектор, регулятор, защитная остановка, [параметры](src/robocar_lane/config/lane.yaml) и тесты |
-| [src/robocar_hardware](src/robocar_hardware/) | Бортовой запуск датчиков и диагностики, собирается отдельно в [Dockerfile.robot](tools/docker/Dockerfile.robot) |
+| [src/robocar_hardware](src/robocar_hardware/) | Изолированный просмотр датчиков и отдельный стенд Pixhawk, собираются в [Dockerfile.robot](tools/docker/Dockerfile.robot) |
 | [src/simulation](src/simulation/) | Модель робота, трасса, мост ROS ↔ Gazebo, адаптер команд и пульт |
 | [docs](docs/) | [Симуляция](docs/simulation.md), [план семи станций](docs/roadmap.md), [перенос на робота](docs/hardware.md) |
 | [tools](tools/) | Запуск в Docker и [оценка зазоров](tools/analysis/clearance.py) по записи поз |

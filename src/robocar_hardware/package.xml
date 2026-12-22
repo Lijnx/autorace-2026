@@ -2,15 +2,28 @@
 <package format="3">
   <name>robocar_hardware</name>
   <version>0.1.0</version>
-  <description>Stationary camera and lidar diagnostics for the physical robocar.</description>
+  <description>Isolated sensor preview and operator-supervised Pixhawk bench checks.</description>
   <maintainer email="team@example.org">AutoRace team</maintainer>
   <license>Apache-2.0</license>
   <buildtool_depend>ament_cmake</buildtool_depend>
+  <buildtool_depend>ament_cmake_python</buildtool_depend>
   <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>ardupilot_msgs</exec_depend>
+  <exec_depend>builtin_interfaces</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
+  <exec_depend>micro_ros_agent</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>rcl_interfaces</exec_depend>
+  <exec_depend>rclpy</exec_depend>
   <exec_depend>robocar_lane</exec_depend>
+  <exec_depend>robocar_runtime</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
   <exec_depend>sllidar_ros2</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
   <exec_depend>v4l2_camera</exec_depend>
+  <test_depend>ament_cmake_pytest</test_depend>
   <export><build_type>ament_cmake</build_type></export>
 </package>

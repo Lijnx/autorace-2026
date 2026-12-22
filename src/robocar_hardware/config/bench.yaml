@@ -1,0 +1,37 @@
+# Wheels off the floor. The program also imposes hard upper bounds.
+speed_m_s: 0.10
+duration_s: 1.0
+scan_timeout_s: 0.35
+odom_timeout_s: 0.35
+laser_yaw_rad: 3.141592653589793
+front_half_angle_rad: 0.70
+clearance_m: 0.60  # from lidar; about 0.20 m to front edge
+
+# Reference profile for this stand. Read back over DDS; never written.
+profile:
+  ARMING_REQUIRE: 1
+  ARMING_SKIPCHK: 0  # Rover 4.7 replaces ARMING_CHECK with a skip mask
+  BRD_SAFETY_DEFLT: 1
+  MOT_PWM_TYPE: 3
+  MOT_PWM_FREQ: 2
+  MOT_THR_MAX: 40
+  MOT_THR_MIN: 0
+  CRUISE_SPEED: 0.1
+  CRUISE_THROTTLE: 35
+  WRC_ENABLE: 0
+  SERVO1_FUNCTION: 73
+  SERVO3_FUNCTION: 74
+  SERVO1_MIN: 1000
+  SERVO3_MIN: 1000
+  SERVO1_TRIM: 1000
+  SERVO3_TRIM: 1000
+  SERVO1_MAX: 1900
+  SERVO3_MAX: 1900
+  SERVO1_REVERSED: 0
+  SERVO3_REVERSED: 0
+  WENC_TYPE: 1
+  WENC2_TYPE: 1
+  WENC_CPR: 3438
+  WENC2_CPR: 3438
+  WENC_RADIUS: 0.0425
+  WENC2_RADIUS: 0.0425

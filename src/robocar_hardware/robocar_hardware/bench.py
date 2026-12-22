@@ -1,0 +1,274 @@
+"""Short-lived operator commands. Never arm, select Guided or write AP parameters."""
+import argparse
+import fcntl
+from pathlib import Path
+import sys
+import time
+
+from ament_index_python.packages import get_package_share_directory
+from ardupilot_msgs.msg import Status
+from builtin_interfaces.msg import Time
+from geometry_msgs.msg import PoseStamped, TwistStamped
+from nav_msgs.msg import Odometry
+import rclpy
+from rclpy.node import Node
+from rclpy.parameter import parameter_value_to_python
+from rclpy.qos import qos_profile_sensor_data
+from rclpy.signals import SignalHandlerOptions
+from rcl_interfaces.srv import GetParameters
+from robocar_runtime.core import APClock
+from sensor_msgs.msg import LaserScan
+from std_srvs.srv import SetBool, Trigger
+import yaml
+
+from .guard import age, profile_errors, rover_error, sensor_error, valid_limits
+
+
+def ns(stamp):
+    return stamp.sec * 10**9 + stamp.nanosec
+
+
+class Bench(Node):
+    def __init__(self):
+        super().__init__('bench_operator')
+        path = Path(get_package_share_directory('robocar_hardware')) / 'config/bench.yaml'
+        self.cfg = yaml.safe_load(path.read_text())
+        self.domain = self.context.get_domain_id()
+        self.clock_ap = APClock()
+        self.last = {}
+        self.received = {}
+        self.scan_times = []
+        self.forwarded = False
+        self.clock_jump = False
+        for topic, cls in [('/ap/time', Time), ('/ap/status', Status),
+                           ('/ap/pose/filtered', PoseStamped), ('/ap/twist/filtered', TwistStamped),
+                           ('/scan', LaserScan), ('/odom', Odometry), ('/ap/cmd_vel', TwistStamped)]:
+            self.create_subscription(cls, topic, lambda m, t=topic: self.observe(t, m),
+                                     qos_profile_sensor_data)
+        self.ready = self.create_client(Trigger, '/robocar/check_ready')
+        self.control = self.create_client(SetBool, '/robocar/enable_control')
+        self.params = self.create_client(GetParameters, '/ap/get_parameters')
+
+    def now(self):
+        return self.get_clock().now().nanoseconds
+
+    def observe(self, topic, msg):
+        self.last[topic] = msg
+        self.received[topic] = time.monotonic()
+        if topic == '/ap/time':
+            self.clock_jump |= self.clock_ap.observe(ns(msg), self.now(), self.received[topic])
+        elif topic == '/scan':
+            self.scan_times.append(ns(msg.header.stamp))
+        elif topic == '/ap/cmd_vel' and msg.twist.linear.x > 0:
+            self.forwarded = True
+
+    def wait(self, seconds, condition=lambda: False):
+        end = time.monotonic() + seconds
+        while not condition():
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                return False
+            rclpy.spin_once(self, timeout_sec=min(remaining, 0.05))
+        return True
+
+    def request(self, client, req):
+        if not self.wait(1.0, client.service_is_ready):
+            raise RuntimeError(f'{client.srv_name} недоступен')
+        future = client.call_async(req)
+        if not self.wait(1.5, future.done):
+            raise RuntimeError(f'{client.srv_name}: нет ответа')
+        response = future.result()
+        if hasattr(response, 'success') and not response.success:
+            raise RuntimeError(response.message)
+        return response
+
+    def read_profile(self, extra=False):
+        keys = ['DDS_DOMAIN_ID', *self.cfg['profile']]
+        if extra:
+            keys.extend(['DDS_ENABLE', 'SERIAL1_PROTOCOL', 'SERIAL1_BAUD', 'BRD_SER1_RTSCTS',
+                         'AHRS_EKF_TYPE', 'EK3_ENABLE', 'EK3_SRC1_POSXY', 'EK3_SRC1_VELXY',
+                         'EK3_SRC1_POSZ', 'EK3_SRC1_VELZ', 'EK3_SRC1_YAW', 'AHRS_OPTIONS'])
+        values = {}
+        # AP_DDS in Rover 4.7 accepts at most eight names per call.
+        for i in range(0, len(keys), 8):
+            batch = keys[i:i+8]
+            result = self.request(self.params, GetParameters.Request(names=batch))
+            for name, value in zip(batch, result.values, strict=True):
+                values[name] = parameter_value_to_python(value)
+                if extra:
+                    print(f'{name}: {values[name]}')
+        errors = profile_errors(values, self.cfg['profile'], self.domain)
+        if errors:
+            raise RuntimeError('Профиль стенда: ' + '; '.join(errors))
+
+    def fresh_status(self):
+        msg = self.last.get('/ap/status')
+        mono = time.monotonic()
+        if msg is None or self.clock_jump or mono - self.received['/ap/status'] > 1.5:
+            return None
+        if self.clock_ap.problem(ns(msg.header.stamp), self.now(), mono, max_age=1.5):
+            return None
+        return msg
+
+    def status(self, params):
+        self.wait(3.0)
+        print(f'ROS_DOMAIN_ID={self.domain} (граф контейнера)')
+        for topic in ('/ap/time', '/ap/status', '/ap/pose/filtered', '/ap/twist/filtered',
+                      '/scan', '/odom'):
+            msg = self.last.get(topic)
+            info = 'нет сообщений'
+            if msg is not None:
+                if topic == '/ap/time':
+                    info = f'последний приём {time.monotonic()-self.received[topic]:.2f} с назад'
+                elif topic.startswith('/ap/'):
+                    info = self.clock_ap.problem(ns(msg.header.stamp), self.now(), time.monotonic(),
+                                                 max_age=1.5 if topic == '/ap/status' else 0.5) or 'OK'
+                else:
+                    info = f'{msg.header.frame_id}, возраст {age(self.now(), msg):.3f} с'
+            print(f'{topic}: {info}')
+        if len(self.scan_times) >= 2 and self.scan_times[-1] > self.scan_times[0]:
+            rate = (len(self.scan_times)-1)*1e9 / (self.scan_times[-1]-self.scan_times[0])
+            print(f'C1: {rate:.2f} Гц')
+        status = self.fresh_status()
+        if status is not None:
+            print(f'Rover: mode={status.mode}, armed={status.armed}, flying={status.flying}, '
+                  f'failsafe={list(status.failsafe)}')
+        for topic in ('/cmd_vel', '/ap/cmd_vel'):
+            name = self.resolve_topic_name(topic)
+            print(f'{name}: издатели {self.count_publishers(name)}, '
+                  f'подписчики {self.count_subscribers(name)}')
+        if params:
+            self.read_profile(extra=True)
+        print('Проверка runtime:', self.request(self.ready, Trigger.Request()).message)
+
+    def confirm_hold(self, disarmed=False):
+        after = time.monotonic()
+
+        def held():
+            msg = self.fresh_status()
+            return (msg is not None and self.received['/ap/status'] >= after
+                    and msg.vehicle_type == 1 and msg.mode == 4 and (not disarmed or not msg.armed))
+
+        if not self.wait(2.5, held):
+            raise RuntimeError('Нет свежего подтверждения Hold=4' + (' и Disarm' if disarmed else '')
+                               + '. Проверьте колёса, Safety и питание!')
+        print(f'Подтверждён Hold=4, armed={self.last["/ap/status"].armed}.')
+
+    def stop(self):
+        self.request(self.control, SetBool.Request(data=False))
+        self.confirm_hold()
+
+    def check_data(self):
+        status = self.fresh_status()
+        if status is None:
+            raise RuntimeError('Нет свежих /ap/status и /ap/time')
+        error = rover_error(status) or sensor_error(self.now(), self.last.get('/scan'),
+                                                   self.last.get('/odom'), self.cfg)
+        if error:
+            raise RuntimeError(error)
+
+    def check_inputs(self, publisher=None):
+        self.check_data()
+        cmd = self.resolve_topic_name('/cmd_vel')
+        if self.count_publishers(cmd) != int(publisher is not None):
+            raise RuntimeError('Обнаружен другой издатель /cmd_vel')
+        subscribers = self.get_subscriptions_info_by_topic(cmd)
+        if (sum(s.node_name == 'robocar_runtime' for s in subscribers) != 1
+                or (publisher is not None and not publisher.get_subscription_count())):
+            raise RuntimeError('Ожидается один подписчик runtime на /cmd_vel')
+        out = self.resolve_topic_name('/ap/cmd_vel')
+        outputs = self.get_publishers_info_by_topic(out)
+        if len(outputs) != 1 or outputs[0].node_name != 'robocar_runtime':
+            raise RuntimeError('Ожидается единственный выход robocar_runtime на /ap/cmd_vel')
+        # The operator's own telemetry subscription does not count as a receiver.
+        if not any(s.node_name != self.get_name() and s.topic_type == 'geometry_msgs/msg/TwistStamped'
+                   for s in self.get_subscriptions_info_by_topic(out)):
+            raise RuntimeError('Нет получателя /ap/cmd_vel')
+
+    def forward(self):
+        if not valid_limits(self.cfg) or self.get_parameter('use_sim_time').value:
+            raise RuntimeError('Недопустимые параметры стенда')
+        self.wait(2.0)
+        self.check_inputs()
+        self.read_profile()
+        self.request(self.ready, Trigger.Request())
+        publisher = self.create_publisher(TwistStamped, '/cmd_vel', 1)
+        if not self.wait(1, lambda: publisher.get_subscription_count() > 0):
+            raise RuntimeError('Нет подписчика /cmd_vel')
+        self.check_inputs(publisher)
+        if '/ap/cmd_vel' in self.last:
+            raise RuntimeError('Перед испытанием поступали команды привода')
+        self.pulse(publisher)
+        if not self.forwarded:
+            raise RuntimeError('Передача положительной команды в /ap/cmd_vel не подтверждена')
+        print('Импульс передан. Проверьте фактический останов обоих колёс и выполните Disarm.')
+
+    def pulse(self, publisher):
+        try:
+            self.request(self.control, SetBool.Request(data=True))
+            deadline = time.monotonic() + self.cfg['duration_s']
+            for _ in range(10):
+                self.check_inputs(publisher)
+                if time.monotonic() >= deadline:
+                    break
+                self.send(publisher, self.cfg['speed_m_s'])
+                # Check every incoming observation, including short-lived obstacles.
+                next_send = min(time.monotonic() + 0.10, deadline)
+                while (remaining := next_send - time.monotonic()) > 0:
+                    rclpy.spin_once(self, timeout_sec=min(remaining, 0.02))
+                    self.check_data()
+        finally:
+            # Do not keep refreshing the Rover's setpoint after the pulse.
+            try:
+                self.send(publisher, 0.0)
+            finally:
+                self.stop()
+
+    def send(self, publisher, speed):
+        msg = TwistStamped()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = 'base_link'
+        msg.twist.linear.x = float(speed)
+        publisher.publish(msg)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('action', choices=['status', 'stop', 'shutdown', 'test-forward'])
+    parser.add_argument('--params', action='store_true')
+    args = parser.parse_args()
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+    node = Bench()
+    try:
+        if args.action == 'status':
+            node.status(args.params)
+        elif args.action == 'shutdown':
+            node.confirm_hold(disarmed=True)
+        elif args.action == 'stop':
+            node.stop()
+        else:
+            token = f'FORWARD {node.domain}'
+            if not sys.stdin.isatty() or input(
+                f'Только на подставке! Оба колеса вывешены, питание под рукой. '
+                f'Разрешить enable и импульс до 1 с? Введите {token}: '
+            ) != token:
+                raise RuntimeError('Отменено')
+            with open('/tmp/bench-forward.lock', 'a') as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError as exc:
+                    raise RuntimeError('Другой тест уже запущен') from exc
+                node.forward()
+    except (RuntimeError, ValueError, OSError, EOFError, KeyboardInterrupt) as exc:
+        print(f'{args.action}: {exc or "прервано"}', file=sys.stderr)
+        if args.action in ('stop', 'test-forward'):
+            print('При движении снимите тяговое питание! Проверьте Hold и Disarm.', file=sys.stderr)
+        return 1
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

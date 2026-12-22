@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# On-board diagnostics. Never forward the Pixhawk serial port or the host network.
+# Preview and the Pixhawk bench have separate containers, devices and ROS graphs.
 set -eo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$repo"
@@ -25,9 +25,12 @@ case "$mode" in
   check)
     exec docker exec -i autorace-preview robot-entrypoint python3 - "${2:-5}" < tools/robot/check.py
     ;;
+  probe|start|status|stop|shutdown|test-forward)
+    exec bash tools/robot/bench.sh "$image" "$@"
+    ;;
   preview|camera|offline) ;;
   *)
-    echo "Usage: bash tools/robot/robot.sh {fetch|build|offline|camera|preview|check}" >&2
+    echo "Usage: bash tools/robot/robot.sh {fetch|build|offline|camera|preview|check|probe|start|status|stop|shutdown|test-forward}" >&2
     exit 2
     ;;
 esac
@@ -58,6 +61,10 @@ else
   [[ $(stat -Lc %t "$video") == 51 ]] || { echo "Invalid video device: $video" >&2; exit 1; }
 fi
 if [[ $mode == preview ]]; then
+  if docker container inspect autorace-bench >/dev/null 2>&1; then
+    echo 'Лидар занят стендом autorace-bench.' >&2
+    exit 1
+  fi
   device /dev/ttyS0 /dev/ttyS0
   # Linux ttyS0 is major 4, minor 64. Reject an alias to another UART.
   [[ $(stat -Lc '%t:%T' /dev/ttyS0) == 4:40 ]] || { echo "Invalid lidar port" >&2; exit 1; }
