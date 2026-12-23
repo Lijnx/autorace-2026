@@ -78,7 +78,7 @@ class LaneFollower(Node):
         self.error_pub = self.create_publisher(Float32, '/lane/error_m', 1)
         status = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.status_pub = self.create_publisher(String, '/lane/status', status)
-        self.cmd_pub = self.create_publisher(TwistStamped, '/cmd_vel', 1) if drive else None
+        self.cmd_pub = self.create_publisher(TwistStamped, '/state_machine/cmd_vel_raw', 1) if drive else None
         self.create_timer(.025, self.control)
         self.get_logger().info('Drive enabled' if drive else 'Preview only: no /cmd_vel publisher')
 

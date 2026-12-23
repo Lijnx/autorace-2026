@@ -16,7 +16,7 @@ exec docker run --rm --init --name "${SIM_NAME:-autorace-sim}" \
   -e OPENBLAS_NUM_THREADS=1 \
   -v "$repo/src:/ws/src:ro" -v "$repo/tools:/ws/tools:ro" -w /ws \
   "$image" bash -ec '
-    colcon build --symlink-install --packages-up-to robocar_lane lidar_perception
+    colcon build --symlink-install --packages-up-to robocar_lane lidar_perception motion_control
     source install/setup.bash
     exec ros2 launch robocar_lane robocar_lane.launch.py "$@"
   ' autorace "$@"

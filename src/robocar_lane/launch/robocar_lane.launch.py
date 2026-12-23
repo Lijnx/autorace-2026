@@ -44,6 +44,17 @@ def setup(context):
             'drive': ParameterValue(LaunchConfiguration('drive'), value_type=bool),
         }],
     ))
+    actions.append(Node(
+        package='motion_control', executable='motion_control_node', output='screen',
+        parameters=[{
+            'use_sim_time': True,
+            'default_mode': 'RAW_CMD',
+            'max_speed': 0.40,
+            'max_angular_speed': 1.25,
+            'accel_limit': 0.5,
+            'control_rate_hz': 20.0,
+        }],
+    ))
     return actions
 
 def generate_launch_description():
