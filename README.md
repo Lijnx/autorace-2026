@@ -1,76 +1,149 @@
-# AutoRace 2026 · НГУ
+# AutoRace 2026
 
-Командный проект по [робототехнике](https://ros.lms.ci.nsu.ru/project/): автономное управление дифференциальным `robocar` по камере и лидару. Рабочее пространство ROS 2 Lyrical с трассой Gazebo Jetty.
+Командный проект НГУ по робототехнике: автономное управление дифференциальным
+robocar по камере и лидару. Стек: **ROS 2 Lyrical**, симулятор на **Gazebo Jetty**,
+трасса AutoRace 2026.
 
-**Сейчас работает [ПР13](src/robocar_lane/README.md).** В симуляторе робот держит полосу, переезжает две неровности, проходит зигзаг и останавливается перед первым блоком стройки. В режиме движения стартует по готовности датчиков, без ожидания зелёного. Зачётные остановки, остальные станции и испытания на физическом роботе — [следующие этапы](docs/roadmap.md).
+**Текущий статус — работает ПР13:** в симуляторе робот держит полосу, переезжает
+две неровности, проходит зигзаг и останавливается перед первым блоком стройки.
+В режиме движения стартует по готовности датчиков, без ожидания зелёного.
+Зачётные остановки, остальные станции и испытания на физическом роботе —
+следующие этапы (см. [docs/roadmap.md](docs/roadmap.md)).
 
-[Видео проезда и остановок](evidence/pr13/pr13.mp4) · [Траектория](evidence/pr13/path.png) · [Графики](evidence/pr13/pr13.png) · [Регламент](https://ros.lms.ci.nsu.ru/project/autorace-2026)
+| Материалы | Где |
+|---|---|
+| Регламент и план семи станций | [`docs/roadmap.md`](docs/roadmap.md) |
+| Инструкция к симулятору | [`docs/simulation.md`](docs/simulation.md) |
+| Перенос на физический робота | [`docs/hardware.md`](docs/hardware.md) |
 
 ## Быстрый старт
 
-Клонируйте репозиторий в отдельный каталог: в его корне уже есть `src/` с решением и симулятором.
+Клонируйте репозиторий: в корне уже есть `src/` с решением и симулятором.
 
-```bash
+~~~bash
 git clone https://github.com/Lijnx/autorace-2026.git
 cd autorace-2026
-```
+~~~
 
 ### Linux с ROS 2 Lyrical
 
-В терминале с установленными ROS 2, `colcon` и настроенным `rosdep`:
+В терминале с установленными ROS 2, colcon и настроенным rosdep:
 
-```bash
+~~~bash
 source /opt/ros/lyrical/setup.bash
 rosdep install --from-paths src --ignore-src -y
 colcon build --symlink-install
 source install/setup.bash
 export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 ros2 launch robocar_lane robocar_lane.launch.py
-```
+~~~
 
-По умолчанию открываются Gazebo и RViz, контроллер только наблюдает. В RViz добавьте **Image** с топиком `/lane/debug` и надёжностью **Best Effort**. Завершите просмотр через Ctrl-C.
+По умолчанию открываются Gazebo и RViz, контроллер только наблюдает.
+В RViz добавьте Image с топиком `/lane/debug` и надёжностью **Best Effort**.
+Завершите просмотр через `Ctrl-C`.
 
-**Для проезда ПР13** из того же терминала:
+Для проезда ПР13 из того же терминала:
 
-```bash
+~~~bash
 ros2 launch robocar_lane robocar_lane.launch.py drive:=true
-```
+~~~
 
 ### WSL2 с WSLg и Docker
 
 Вместо нативной сборки можно запустить симуляцию на GPU из корня репозитория:
 
-```bash
+~~~bash
 bash tools/docker/wsl-gpu.sh headless:=true drive:=true
-```
+~~~
 
-Уберите `headless:=true` для запуска с окнами или `drive:=true` для просмотра без движения. Другие варианты запуска и управление трассой — в [инструкции к симулятору](docs/simulation.md).
+Уберите `headless:=true` для запуска с окнами или `drive:=true` для просмотра
+без движения. Скрипт собирает `robocar_lane`, `motion_control` и
+`lidar_perception` вместе и пробрасывает в контейнер профиль Fast DDS с
+увеличенным SHM-сегментом под RGB-кадр 640×480. Другие варианты запуска и
+управление трассой — в [docs/simulation.md](docs/simulation.md).
 
 ## Как устроен проект
 
-```text
+### Поток данных
+
+~~~text
 /camera/image_raw + /camera/camera_info ─┐
-/scan ───────────────────────────────────┼→ lane_follower → /cmd_vel (TwistStamped)
-/clock ──────────────────────────────────┘
+/scan ───────────────────────────────────┼→ lane_follower ─→ /state_machine/cmd_vel_raw
+/imu ────────────────────────────────────┤                          │
+/odom ───────────────────────────────────┤                          ↓
+/perception/planned_path ────────────────┘                    motion_control
+                                                                (только v, ω не трогает)
+                                                                    │
+                                                                    ↓
+                                                               /cmd_vel → cmd_vel_adapter
+                                                                    → /sim/cmd_vel → Gazebo
 
-/cmd_vel → cmd_vel_adapter → /sim/cmd_vel (Twist) → ros_gz_bridge → Gazebo
-```
+Параллельно (восприятие и планирование):
+/scan + /camera/* → fused_map → /perception/local_costmap
+                              → trajectory_planner → /perception/planned_path
+~~~
 
-| Путь | Назначение |
-|---|---|
-| [src/robocar_lane](src/robocar_lane/) | Детектор, регулятор, защитная остановка, [параметры](src/robocar_lane/config/lane.yaml) и тесты |
-| [src/simulation](src/simulation/) | Модель робота, трасса, мост ROS ↔ Gazebo, адаптер команд и пульт |
-| [docs](docs/) | [Симуляция](docs/simulation.md), [план семи станций](docs/roadmap.md), [перенос на робота](docs/hardware.md) |
-| [tools](tools/) | Запуск в Docker и [оценка зазоров](tools/analysis/clearance.py) по записи поз |
-| [evidence/pr13](evidence/pr13/) | Видео, кадры детектора и результаты прогонов |
+`visualizer` (`/perception/lidar_view`) и `dashboard` (`/perception/dashboard`) —
+только отладка, в контуре управления не участвуют.
 
-После сборки запустите проверки из корня workspace. Для них не нужны GPU и работающий Gazebo.
+### Пакеты в `src/`
 
-```bash
+| Пакет | Что делает | Статус |
+|---|---|---|
+| `robocar_lane` | Детектор полосы, регулятор, защитная остановка, объезд препятствий, launch-файл (единая точка входа) | Рабочий, зачёт ПР13 |
+| `motion_control` | Watchdog безопасности, ramp ускорения, супервизор зоны разгона/торможения по одометрии | Интегрирован, трогает только `v` |
+| `lidar_perception` | Камера + лидар → `local_costmap` → локальный планировщик → `planned_path` | Восприятие и планирование готовы; контур с `/cmd_vel` замыкается через `lane_follower` |
+| `simulation` | Мир Gazebo, мост ROS ↔ Gazebo, модель робота, адаптер команд, пульт трассы | Стабильный |
+
+Подробно о каждом пакете — в его собственном README:
+[`src/robocar_lane/README.md`](src/robocar_lane/README.md),
+[`src/motion_control/README.md`](src/motion_control/README.md),
+[`src/lidar_perception/README.md`](src/lidar_perception/README.md),
+[`src/simulation/README.md`](src/simulation/README.md).
+
+### Структура репозитория
+
+~~~text
+autorace-2026/
+├── docs/                    документация
+│   ├── simulation.md        запуск симулятора, управление трассой
+│   ├── roadmap.md           семь станций и порядок зачёта
+│   ├── hardware.md          перенос на физический робота
+│   └── images/track.webp    изображение трассы
+├── evidence/                архив зачёта ПР13 — в неё нет смысла заходить
+├── src/                     ROS-пакеты (см. таблицу выше)
+├── tools/
+│   ├── docker/              запуск симуляции в Docker (wsl-gpu.sh + fastdds.xml)
+│   └── analysis/            оценка зазоров по записям поз (clearance.py, офлайн)
+├── Dockerfile               образ для сценария WSL2 + GPU
+├── LICENSE                  Apache-2.0
+├── AGENTS.md                служебные инструкции для AI-ассистентов
+├── .editorconfig            единые правила форматирования в редакторах
+├── .gitignore
+└── README.md                этот файл
+~~~
+
+## Тесты
+
+После сборки запустите проверки из корня workspace. Для них не нужны GPU
+и работающий Gazebo.
+
+~~~bash
 colcon test --return-code-on-test-failure
 colcon test-result --verbose
-```
+~~~
+
+`colcon test` покрывает `robocar_lane` и `motion_control`; `lidar_perception`
+автотестов пока не имеет.
 
 ## Происхождение симулятора
 
-Пакеты `robot_description`, `robot_bringup`, `referee_console` и [изображение трассы](docs/images/track.webp) взяты из [virusapex/my_robot](https://github.com/virusapex/my_robot/tree/6422b6f069e86c0125b67d6358e99c36fb731168), ветка `competition`, автор — Виталий Кудинов. Лицензия [Apache-2.0](LICENSE). Включены только файлы AutoRace 2026; обновлены описание пакета модели и список устанавливаемых инструментов пульта. Физическая модель, мир и параметры трассы соответствуют исходной версии.
+Пакеты `robot_bringup`, `referee_console`, `robot_description` и изображение
+трассы взяты из [`virusapex/my_robot`](https://github.com/virusapex/my_robot),
+ветка `competition`, автор — Виталий Кудинов. Лицензия Apache-2.0. Включены
+только файлы AutoRace 2026; обновлены упаковка и состав устанавливаемых файлов.
+Физическая модель, мир и параметры трассы соответствуют исходной версии.
+
+## Лицензия
+
+[Apache-2.0](LICENSE).

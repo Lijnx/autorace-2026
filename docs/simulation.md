@@ -1,3 +1,4 @@
+
 # Симулятор AutoRace 2026
 
 ![Трасса AutoRace 2026](images/track.webp)
