@@ -1,0 +1,35 @@
+detector_node:
+  ros__parameters:
+
+    # Путь к обученным весам YOLO
+    model_path: /ws/models/best.pt
+
+    # ROS 2 topic камеры
+    camera_topic: /camera/image_raw
+
+    # Устройство инференса:
+    # auto - автоматически выбрать CUDA или CPU
+    # cpu  - использовать CPU
+    # 0    - использовать CUDA GPU 0
+    device: auto
+
+    # Минимальная уверенность детекции
+    confidence: 0.25
+
+    # Размер изображения для YOLO
+    image_size: 640
+
+    # Максимальная частота обработки изображений
+    max_fps: 5.0
+
+    # Через сколько секунд без кадров считать камеру устаревшей
+    stale_timeout: 1.0
+
+    # Публиковать изображения с рамками
+    publish_debug: true
+
+    # Проверять названия и порядок семи классов модели
+    validate_classes: true
+
+    # Интервал публикации диагностического статуса
+    status_interval: 5.0

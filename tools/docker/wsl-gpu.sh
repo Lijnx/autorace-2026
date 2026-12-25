@@ -247,6 +247,7 @@ if docker run --rm --init \
     --shm-size 1g \
     "${DOCKER_ARGS[@]}" \
     -v "$REPO_DIR/src:/ws/src:ro" \
+    -v "$REPO_DIR/models:/ws/models:ro" \
     -v "$REPO_DIR/tools:/ws/tools:ro" \
     -v "$REPO_DIR/$BUILD_DIR:/ws/$BUILD_DIR:rw" \
     -v "$REPO_DIR/$INSTALL_DIR:/ws/$INSTALL_DIR:rw" \
