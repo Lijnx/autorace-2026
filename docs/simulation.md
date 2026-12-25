@@ -108,14 +108,14 @@ bash tools/robot/robot.sh build
 docker run --rm --init --network none --pull never --shm-size 256m \
   -e ROS_DOMAIN_ID=23 -e 'FASTDDS_BUILTIN_TRANSPORTS=SHM?sockets_size=8MB' \
   -v "$PWD/tools/robot/sim:/tests:ro" "$ROBOT_IMAGE" bash -ec '
-    for s in forward forward_side forward_obstacle short_side short meter obstacle stale_scan stale_odom stale_camera no_progress abnormal_velocity; do
+    for s in forward forward_side forward_clearance forward_obstacle short_side short meter obstacle stale_scan stale_odom stale_camera no_progress abnormal_velocity; do
       python3 -u /tests/runtime_check.py "$s"
     done'
 ```
 
 Здесь работает цикл `Bench.forward` и настоящий `robocar_runtime` с часами Linux. [Имитатор](../tools/robot/sim/runtime_check.py) подаёт синтетические данные камеры, лидара и Pixhawk, включая уже разрешённую тягу в Guided. Путь берётся из интеграла команд. Проверяются последняя нулевая команда, переход в Hold и отсутствие возобновления. Этот тест не моделирует физику двигателя, PreArm и аппаратную Safety.
 
-`forward_side` и `short_side` воспроизводят боковое отражение в 52,45 см под углом −40°: на подставке ожидается завершение импульса, при проезде по полу — остановка `obstacle`. В `forward_obstacle` точка прямо по курсу в 40 см должна прервать импульс.
+`forward_side` и `short_side` воспроизводят боковое отражение в 52,45 см под углом −40°: на подставке ожидается завершение импульса, при проезде по полу — остановка `obstacle`. Точка прямо по курсу в 40 см позволяет завершить стендовый импульс (`forward_clearance`) и прерывает проезд по полу (`obstacle`). В `forward_obstacle` точка в 23 см попадает в габарит с запасом и прерывает импульс на подставке.
 
 ## Диагностика
 

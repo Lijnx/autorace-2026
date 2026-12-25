@@ -7,7 +7,7 @@ import pytest
 import yaml
 
 from robocar_hardware import bench
-from robocar_hardware.guard import profile_errors, rover_error, sensor_error, valid_limits
+from robocar_hardware.guard import footprint_hit, profile_errors, rover_error, sensor_error, valid_limits
 
 
 PARAMS = yaml.safe_load((Path(__file__).resolve().parents[1] / 'config/bench.yaml').read_text())
@@ -30,6 +30,7 @@ def test_profile():
 def test_hard_limits(param, value):
     assert valid_limits(PARAMS)
     assert not valid_limits({**PARAMS, param: value})
+    assert valid_limits({**PARAMS, param: value}, on_stand=True) == (param == 'clearance_m')
 
 
 def test_rover():
@@ -79,8 +80,14 @@ def test_stand_obstacle_geometry():
     scan.ranges[-80] = .5245
     assert check() == ''
     assert check(False) == 'obstacle'
-    for angle, distance in [(0, .59), (15, .55), (40, .20), (-135, .17), (135, .17),
-                            (90, .14), (0, -math.inf)]:
+    scan.ranges[-80] = 2.
+    for angle, distance in [(0, .59), (15, .55), (0, .40), (0, .247)]:
+        scan.ranges[angle*2] = distance
+        assert check() == ''
+        assert check(False) == 'obstacle'
+        scan.ranges[angle*2] = 2.
+    for angle, distance in [(0, .245), (40, .20), (-135, .17), (135, .17),
+                             (90, .14), (0, -math.inf)]:
         scan.ranges[angle*2] = distance
         assert check() == 'obstacle'
         scan.ranges[angle*2] = 2.
@@ -88,6 +95,18 @@ def test_stand_obstacle_geometry():
     assert check() == 'invalid_front_range'
     scan.header.stamp = Obj(sec=9, nanosec=0)
     assert check() == 'stale_scan'
+
+
+def test_stand_reports_nearest_hit_from_lidar():
+    # Rear right cable, measured on the stand: X=-50 mm, Y=-61 mm.
+    x, y = -.050, -.061
+    scan = Obj(angle_min=math.atan2(y, x)-math.pi, angle_increment=.01,
+               ranges=[math.hypot(x, y), .13], range_min=.05, range_max=16.)
+    assert footprint_hit(scan, math.pi) == pytest.approx((x, y))
+    scan.ranges = [math.inf, .4]
+    assert footprint_hit(scan, math.pi) is None
+    scan.ranges[0] = -math.inf
+    assert footprint_hit(scan, math.pi) == (0., 0.)
 
 
 @pytest.mark.parametrize('fault', [None, 'obstacle', 'stale_scan', 'stale_odom', 'interrupt'])

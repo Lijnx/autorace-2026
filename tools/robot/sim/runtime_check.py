@@ -91,8 +91,10 @@ class Model(Node):
         self.integrate()
         if not self.fault('stale_scan'):
             self.scan.header.stamp = self.now()
-            if self.fault('obstacle') or self.fault('forward_obstacle'):
+            if self.fault('obstacle') or self.fault('forward_clearance'):
                 self.scan.ranges[0] = 0.4
+            if self.fault('forward_obstacle'):
+                self.scan.ranges[0] = 0.23
             if self.fault('forward_side') or self.fault('short_side'):
                 self.scan.ranges[-80] = 0.5245
             self.lidar.publish(self.scan)
@@ -136,6 +138,8 @@ def main(scenario):
         action, _, fault = scenario.partition('_')
         if action in ('meter', 'short', 'forward'):
             expected = ('obstacle' if action != 'forward' else None) if fault == 'side' else fault or None
+            if scenario == 'forward_clearance':
+                expected = None
         else:
             action, expected = 'meter', scenario
         try:

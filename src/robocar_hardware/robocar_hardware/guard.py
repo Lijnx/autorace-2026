@@ -14,11 +14,11 @@ def profile_errors(values, profile, domain):
     return problems
 
 
-def valid_limits(p):
+def valid_limits(p, *, on_stand=False):
     return (0 < p['speed_m_s'] <= 0.10 and 0 < p['duration_s'] <= 1.0
             and 0 < p['odom_timeout_s'] <= 0.5 and 0 < p['scan_timeout_s'] <= 0.5
             and math.isfinite(p['laser_yaw_rad']) and 0.6 <= p['front_half_angle_rad'] <= math.pi
-            and 0.6 <= p['clearance_m'] < math.inf)
+            and (on_stand or 0.6 <= p['clearance_m'] < math.inf))
 
 
 def age(now_ns, msg):
@@ -36,16 +36,26 @@ def camera_error(now_ns, image, cfg):
     return ''
 
 
-def footprint_blocked(scan, yaw, *, forward_from_lidar_m=0.0):
-    # Lidar at X=-0.130 m. Include rear corners and 5 cm around the body.
+def footprint_hit(scan, yaw):
+    """Nearest hit in the footprint, relative to lidar (m, X forward, Y left)."""
     r = np.asarray(scan.ranges, dtype=float)
     if np.isneginf(r).any():
-        return True
+        return (0., 0.)  # REP-117: too close to locate
     valid = np.isfinite(r) & (r >= scan.range_min) & (r <= scan.range_max)
     a = scan.angle_min + yaw + np.flatnonzero(valid) * scan.angle_increment
-    x, y = r[valid] * np.cos(a) - 0.130, r[valid] * np.sin(a)
-    front = max(0.116, forward_from_lidar_m - 0.130)
-    return np.any((x >= -0.263) & (x <= front) & (np.abs(y) <= 0.16025))
+    distances = r[valid]
+    x, y = distances * np.cos(a), distances * np.sin(a)
+    # Lidar at X=-0.130 m. Include rear corners and 5 cm around the body.
+    body_x = x - 0.130
+    hits = np.flatnonzero((body_x >= -0.263) & (body_x <= 0.116) & (np.abs(y) <= 0.16025))
+    if not hits.size:
+        return None
+    i = hits[distances[hits].argmin()]
+    return float(x[i]), float(y[i])
+
+
+def footprint_blocked(scan, yaw):
+    return footprint_hit(scan, yaw) is not None
 
 
 def sensor_error(now_ns, scan, odom, p, *, on_stand=False):
@@ -56,10 +66,9 @@ def sensor_error(now_ns, scan, odom, p, *, on_stand=False):
     distance = front_range(scan, p['laser_yaw_rad'], p['front_half_angle_rad'])
     if distance is None or not math.isfinite(distance):
         return 'invalid_front_range'
-    # On the fixed stand check the body and its forward projection. An operator
-    # beside the power switch can be inside the broad sector but outside both.
+    # On the stand the chassis stays in place. Only floor runs need room ahead.
     if on_stand:
-        if footprint_blocked(scan, p['laser_yaw_rad'], forward_from_lidar_m=p['clearance_m']):
+        if footprint_blocked(scan, p['laser_yaw_rad']):
             return 'obstacle'
     elif distance < p['clearance_m']:
         return 'obstacle'

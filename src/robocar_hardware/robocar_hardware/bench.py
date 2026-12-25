@@ -22,7 +22,7 @@ from sensor_msgs.msg import Image, LaserScan
 from std_srvs.srv import SetBool, Trigger
 import yaml
 
-from .guard import (age, camera_error, footprint_blocked, profile_errors, rover_error,
+from .guard import (age, camera_error, footprint_blocked, footprint_hit, profile_errors, rover_error,
                     sensor_error, valid_limits)
 from .meter import StraightRun, TARGETS, stationary
 from .odometry import sample
@@ -146,6 +146,15 @@ class Bench(Node):
         if len(self.scan_times) >= 2 and self.scan_times[-1] > self.scan_times[0]:
             rate = (len(self.scan_times)-1)*1e9 / (self.scan_times[-1]-self.scan_times[0])
             print(f'C1: {rate:.2f} Гц')
+            scan = self.last['/scan']
+            if (scan.header.frame_id == 'laser_frame'
+                    and 0 <= age(self.now(), scan) <= self.cfg['scan_timeout_s']):
+                hit = footprint_hit(scan, self.cfg['laser_yaw_rad'])
+                if hit == (0., 0.):
+                    print('Габарит: объект ближе минимальной дальности лидара')
+                elif hit is not None:
+                    print(f'Габарит: от лидара X={hit[0]*100:+.1f} см, Y={hit[1]*100:+.1f} см '
+                          '(X вперёд, Y влево)')
         times = self.camera_times
         if len(times) >= 2 and times[-1] > times[0]:
             image = self.last['/camera/image_raw']
@@ -235,7 +244,8 @@ class Bench(Node):
     def forward(self, action='test-forward'):
         self.on_stand = action == 'test-forward'
         run = None if action == 'test-forward' else StraightRun(self.cfg, action)
-        if not valid_limits(self.cfg) or self.get_parameter('use_sim_time').value:
+        if (not valid_limits(self.cfg, on_stand=self.on_stand)
+                or self.get_parameter('use_sim_time').value):
             raise RuntimeError('Недопустимые параметры стенда')
         self.wait(2.0)
         self.check_inputs()
