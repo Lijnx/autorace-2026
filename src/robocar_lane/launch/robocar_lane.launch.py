@@ -19,9 +19,9 @@ def setup(context):
         path = os.path.join(get_package_share_directory('robot_bringup'),
                             'launch', 'autorace_2026.launch.py')
         headless = arg('headless') == 'true'
-        gz_args = '-r '
+        gz_args = '-v 4 -r '
         if headless:
-            gz_args += '-s ' if os.environ.get('DISPLAY') else '-s --headless-rendering '
+            gz_args += '-s --headless-rendering '
         actions.append(IncludeLaunchDescription(
             PythonLaunchDescriptionSource(path),
             launch_arguments={

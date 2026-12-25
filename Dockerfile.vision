@@ -1,0 +1,29 @@
+
+# Базируемся на ROS 2 Lyrical.
+FROM osrf/ros:lyrical-desktop-full
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3-pip \
+    python3-dev \
+    python3-opencv \
+    ros-lyrical-vision-msgs \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /ws
+
+# Ultralytics для загрузки исходной модели .pt.
+# Torch устанавливается отдельно из CPU-репозитория.
+RUN python3 -m pip install --break-system-packages \
+    --no-cache-dir \
+    --index-url https://download.pytorch.org/whl/cpu \
+    torch torchvision
+
+RUN python3 -m pip install --break-system-packages \
+    --no-cache-dir \
+    ultralytics==8.4.40
+
+RUN python3 -c "import torch; import ultralytics; print('Torch:', torch.__version__); print('Ultralytics:', ultralytics.__version__)"
+
+ENTRYPOINT ["/bin/bash", "-lc"]
+CMD ["exec bash"]
+
