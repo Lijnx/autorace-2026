@@ -47,7 +47,7 @@ def test_scan_and_odometry():
     scan = Obj(header=header('laser_frame'), angle_min=-math.pi, angle_increment=math.pi/2,
                ranges=[2, 2, 0.1, 2], range_min=0.05, range_max=16)
     odom = Obj(header=header('odom'), child_frame_id='base_footprint',
-               twist=Obj(twist=Obj(linear=Obj(x=0.0), angular=Obj(z=0.0))))
+               twist=Obj(twist=Obj(linear=Obj(x=0.0, y=0.0), angular=Obj(z=0.0))))
     now = 10_020_000_000
     assert not sensor_error(now, scan, odom, PARAMS)
     assert sensor_error(now, None, odom, PARAMS) == 'stale_scan'
@@ -65,6 +65,31 @@ def test_scan_and_odometry():
         assert sensor_error(now, scan, odom, PARAMS) == 'obstacle'
 
 
+def test_stand_obstacle_geometry():
+    stamp = Obj(sec=10, nanosec=0)
+    scan = Obj(header=Obj(frame_id='laser_frame', stamp=stamp), angle_min=-math.pi,
+               angle_increment=math.pi/360, ranges=[2.0]*720, range_min=.05, range_max=16.)
+    odom = Obj(header=Obj(frame_id='odom', stamp=stamp), child_frame_id='base_footprint',
+               twist=Obj(twist=Obj(linear=Obj(x=0., y=0.), angular=Obj(z=0.))))
+
+    def check(on_stand=True):
+        return sensor_error(10_020_000_000, scan, odom, PARAMS, on_stand=on_stand)
+
+    # C1 on the raised car: 52.45 cm, 40 degrees to the right, outside the body.
+    scan.ranges[-80] = .5245
+    assert check() == ''
+    assert check(False) == 'obstacle'
+    for angle, distance in [(0, .59), (15, .55), (40, .20), (-135, .17), (135, .17),
+                            (90, .14), (0, -math.inf)]:
+        scan.ranges[angle*2] = distance
+        assert check() == 'obstacle'
+        scan.ranges[angle*2] = 2.
+    scan.ranges = [math.inf]*720
+    assert check() == 'invalid_front_range'
+    scan.header.stamp = Obj(sec=9, nanosec=0)
+    assert check() == 'stale_scan'
+
+
 @pytest.mark.parametrize('fault', [None, 'obstacle', 'stale_scan', 'stale_odom', 'interrupt'])
 def test_pulse_stops_once(monkeypatch, fault):
     # No ROS graph or hardware: exercise the exact command loop with a fake clock.
@@ -78,6 +103,7 @@ def test_pulse_stops_once(monkeypatch, fault):
 
     monkeypatch.setattr(bench.rclpy, 'spin_once', spin)
     node = Mock(cfg=PARAMS)
+    node.enabled = bench.Bench.enabled.__get__(node)
     publisher = object()
     if fault:
         node.check_data.side_effect = RuntimeError(fault)
@@ -93,6 +119,7 @@ def test_pulse_stops_once(monkeypatch, fault):
 
 def test_enable_failure_only_cancels():
     node = Mock(cfg=PARAMS)
+    node.enabled = bench.Bench.enabled.__get__(node)
     node.request.side_effect = RuntimeError('not ready')
     with pytest.raises(RuntimeError, match='not ready'):
         bench.Bench.pulse(node, 'publisher')

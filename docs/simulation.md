@@ -86,6 +86,37 @@ docker run --rm --init --network none -v "$PWD/src:/ws/src:ro" -w /ws \
   '
 ```
 
+## Проверка метрового теста
+
+Две независимые проверки из корня репозитория. Нужны Docker, локальный образ симулятора из раздела выше и архивы `bash tools/robot/robot.sh fetch` в `local/robot-sources/`. Контейнерам не передаются UART или камера робота.
+
+```bash
+# Gazebo Jetty: чистый старт на штатной трассе перед каждым сценарием.
+DISPLAY= bash tools/robot/sim/check.sh meter short obstacle stale_scan stale_camera stale_odom invalid_front_range
+```
+
+Без списка запускается один `meter`. `DISPLAY=` выбирает программный рендеринг, на настроенной WSLg с GPU можно убрать этот префикс. [Скрипт](../tools/robot/sim/check.sh) собирает сообщения ArduPilot и пакеты курса из проверенных архивов в окружении симулятора. [Адаптер](../tools/robot/sim/gazebo.py) использует `/clock`, кадры, сканы и одометрию модели, общий алгоритм `StraightRun` и проверки датчиков.
+
+Для всех испытаний перед запуском контроллера модель ставится в `(-1,42; −1,84; 0)` (X, Y, курс), на 10 см правее гоночного старта. На гоночном старте светофор находится у края защитного сектора: в одном из повторов сработал `obstacle` на 0,486 м. Физика, трасса и настройки защиты сохранены.
+
+В мире нет сплошных стен. Чтобы лидар видел поверхность впереди на всём пути, в эксперимент добавлена [мишень](../tools/robot/sim/target.sdf) в 2 м от стартовой оси. В `obstacle` она стоит в 57 см от стартовой оси, в `invalid_front_range` мишени нет: когда светофор выйдет из сектора, ожидается остановка из-за отсутствия конечных дальностей. В сценариях `stale_*` через 0,5 с прекращается передача выбранного потока контроллеру. После остановки [отдельный скрипт](../tools/robot/sim/distance.py) проверяет путь по позам мира. Данные мира не подаются на вход регулятору.
+
+```bash
+# Бортовой образ для архитектуры ноутбука, без подключения к плате.
+export ROBOT_IMAGE=autorace-robot:local-meter
+bash tools/robot/robot.sh build
+docker run --rm --init --network none --pull never --shm-size 256m \
+  -e ROS_DOMAIN_ID=23 -e 'FASTDDS_BUILTIN_TRANSPORTS=SHM?sockets_size=8MB' \
+  -v "$PWD/tools/robot/sim:/tests:ro" "$ROBOT_IMAGE" bash -ec '
+    for s in forward forward_side forward_obstacle short_side short meter obstacle stale_scan stale_odom stale_camera no_progress abnormal_velocity; do
+      python3 -u /tests/runtime_check.py "$s"
+    done'
+```
+
+Здесь работает цикл `Bench.forward` и настоящий `robocar_runtime` с часами Linux. [Имитатор](../tools/robot/sim/runtime_check.py) подаёт синтетические данные камеры, лидара и Pixhawk, включая уже разрешённую тягу в Guided. Путь берётся из интеграла команд. Проверяются последняя нулевая команда, переход в Hold и отсутствие возобновления. Этот тест не моделирует физику двигателя, PreArm и аппаратную Safety.
+
+`forward_side` и `short_side` воспроизводят боковое отражение в 52,45 см под углом −40°: на подставке ожидается завершение импульса, при проезде по полу — остановка `obstacle`. В `forward_obstacle` точка прямо по курсу в 40 см должна прервать импульс.
+
 ## Диагностика
 
 [Конфигурация моста](../src/simulation/robot_bringup/config/robocar_bridge.yaml) сопоставляет транспорт Gazebo и топики ROS 2.

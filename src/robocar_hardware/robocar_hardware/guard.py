@@ -1,6 +1,7 @@
 """Bench interlocks. The instructor's runtime has its own independent watchdog."""
 import math
 
+import numpy as np
 from robocar_lane.control import front_range
 
 
@@ -25,7 +26,29 @@ def age(now_ns, msg):
     return (now_ns - stamp.sec * 10**9 - stamp.nanosec) * 1e-9
 
 
-def sensor_error(now_ns, scan, odom, p):
+def camera_error(now_ns, image, cfg):
+    if image is None or not 0 <= age(now_ns, image) <= cfg['meter']['camera_timeout_s']:
+        return 'stale_camera'
+    if (image.header.frame_id != 'camera_optical_frame' or image.encoding not in ('bgr8', 'rgb8')
+            or (image.width, image.height) != (640, 480) or image.step < image.width * 3
+            or len(image.data) != image.step * image.height):
+        return 'invalid_camera'
+    return ''
+
+
+def footprint_blocked(scan, yaw, *, forward_from_lidar_m=0.0):
+    # Lidar at X=-0.130 m. Include rear corners and 5 cm around the body.
+    r = np.asarray(scan.ranges, dtype=float)
+    if np.isneginf(r).any():
+        return True
+    valid = np.isfinite(r) & (r >= scan.range_min) & (r <= scan.range_max)
+    a = scan.angle_min + yaw + np.flatnonzero(valid) * scan.angle_increment
+    x, y = r[valid] * np.cos(a) - 0.130, r[valid] * np.sin(a)
+    front = max(0.116, forward_from_lidar_m - 0.130)
+    return np.any((x >= -0.263) & (x <= front) & (np.abs(y) <= 0.16025))
+
+
+def sensor_error(now_ns, scan, odom, p, *, on_stand=False):
     if scan is None or not 0 <= age(now_ns, scan) <= p['scan_timeout_s']:
         return 'stale_scan'
     if scan.header.frame_id != 'laser_frame':
@@ -33,13 +56,19 @@ def sensor_error(now_ns, scan, odom, p):
     distance = front_range(scan, p['laser_yaw_rad'], p['front_half_angle_rad'])
     if distance is None or not math.isfinite(distance):
         return 'invalid_front_range'
-    if distance < p['clearance_m']:
+    # On the fixed stand check the body and its forward projection. An operator
+    # beside the power switch can be inside the broad sector but outside both.
+    if on_stand:
+        if footprint_blocked(scan, p['laser_yaw_rad'], forward_from_lidar_m=p['clearance_m']):
+            return 'obstacle'
+    elif distance < p['clearance_m']:
         return 'obstacle'
     if odom is None or not 0 <= age(now_ns, odom) <= p['odom_timeout_s']:
         return 'stale_odom'
     if odom.header.frame_id != 'odom' or odom.child_frame_id != 'base_footprint':
         return 'invalid_odom_frame'
-    if not all(math.isfinite(x) for x in (odom.twist.twist.linear.x, odom.twist.twist.angular.z)):
+    twist = odom.twist.twist
+    if not all(math.isfinite(x) for x in (twist.linear.x, twist.linear.y, twist.angular.z)):
         return 'invalid_odom_velocity'
     return ''
 

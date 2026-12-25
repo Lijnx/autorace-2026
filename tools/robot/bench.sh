@@ -14,15 +14,28 @@ uart() {
   if fuser -s "$dev"; then fail "Порт занят: $dev"; fi
 }
 
+camera=false
+verified=false
 case "$mode $*" in
-  'start '|'start --ekf-verified'|'probe '|'status '|'status --params'|'stop '|'shutdown '|'test-forward ') ;;
-  *) fail 'Допустимы: probe, start [--ekf-verified], status [--params], stop, shutdown, test-forward' ;;
+  'start '*)
+    for arg in "$@"; do
+      case "$arg" in
+        --camera) camera=true ;;
+        --ekf-verified) verified=true ;;
+        *) fail 'start [--camera] [--ekf-verified]' ;;
+      esac
+    done ;;
+  'probe '|'status '|'status --params'|'stop '|'shutdown '|'test-forward '|'test-short '|'test-meter ') ;;
+  'measure '*) ;;
+  *) fail 'Допустимы: probe, start [--camera] [--ekf-verified], status [--params], measure, stop, shutdown, test-forward, test-short, test-meter' ;;
 esac
+if [[ $mode == start || $mode == measure || $mode == test-* ]]; then
+  [[ ${ROS_DOMAIN_ID:-} =~ ^(0|[1-9][0-9]{0,2})$ && $ROS_DOMAIN_ID -le 232 ]] ||
+    fail 'Укажите ROS_DOMAIN_ID (0–232), согласованный с командой и DDS_DOMAIN_ID Pixhawk.'
+fi
 if [[ $mode == probe || $mode == start ]]; then
   if docker container inspect "$name" >/dev/null 2>&1; then fail "Уже существует $name"; fi
   if [[ $mode == start ]]; then
-    [[ ${ROS_DOMAIN_ID:-} =~ ^(0|[1-9][0-9]{0,2})$ && $ROS_DOMAIN_ID -le 232 ]] ||
-      fail 'Укажите ROS_DOMAIN_ID (0–232), согласованный с командой и DDS_DOMAIN_ID Pixhawk.'
     if docker container inspect autorace-preview >/dev/null 2>&1; then fail 'Завершите preview.'; fi
   fi
   command -v fuser >/dev/null || fail 'Для проверки UART требуется fuser.'
@@ -35,13 +48,23 @@ if [[ $mode == probe || $mode == start ]]; then
 
   uart /dev/ttyS0 4:40
   uart /dev/ttyS3 4:43
-  verified=false
-  if [[ ${1:-} == --ekf-verified ]]; then verified=true; fi
+  args=(ap_estimator_verified:="$verified" camera:="$camera")
+  if [[ $camera == true ]]; then
+    video=${VIDEO_DEVICE:-/dev/video0}
+    [[ -c $video && $(stat -Lc %t "$video") == 51 ]] || fail "Проверьте $video"
+    if fuser -s "$video"; then fail "Камера занята: $video"; fi
+    flags+=(--device "$video:/dev/video0:rw" --group-add "$(stat -Lc %g "$video")"
+            --shm-size 256m -e 'FASTDDS_BUILTIN_TRANSPORTS=SHM?sockets_size=8MB')
+    if [[ -f local/camera.local.yaml ]]; then
+      flags+=(-v "$PWD/local/camera.local.yaml:/camera.yaml:ro")
+      args+=(camera_info_url:=file:///camera.yaml)
+    fi
+  fi
   exec docker run "${flags[@]}" -d --name "$name" --label "$label=1" \
     --stop-signal SIGINT -e ROS_DOMAIN_ID \
     --device /dev/ttyS3:/dev/ttyS3:rw --device /dev/ttyS0:/dev/ttyS0:rw \
     --group-add "$(stat -Lc %g /dev/ttyS0)" "$image" \
-    ros2 launch robocar_hardware bench.launch.py ap_estimator_verified:="$verified"
+    ros2 launch robocar_hardware bench.launch.py "${args[@]}"
 fi
 
 # Address only the instance created by this launcher, including during shutdown.
@@ -50,10 +73,32 @@ info=$(docker inspect --type container -f \
   "$name") || fail 'Стенд не запущен.'
 read -r id owned network running <<< "$info"
 [[ $owned == 1 && $network == none && $running == true ]] || fail 'Неизвестный контейнер стенда.'
+if [[ $mode == measure ]]; then
+  cmd=(docker exec "$id" robot-entrypoint python3 -m robocar_hardware.measure "$ROS_DOMAIN_ID")
+  for arg in "$@"; do
+    if [[ $arg == --help || $arg == -h ]]; then exec "${cmd[@]}" --help; fi
+  done
+  umask 077
+  mkdir -p local/odometry
+  report=$(mktemp "local/odometry/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX.json")
+  trap 'rm -f -- "$report"' EXIT
+  result=0
+  "${cmd[@]}" "$@" > "$report" || result=$?
+  if [[ $result == 3 && -s $report ]]; then
+    echo "Отклонённая серия, сохранена для разбора: $report" >&2
+  elif [[ $result == 0 ]]; then
+    echo "Отчёт: $report"
+  else
+    exit "$result"
+  fi
+  trap - EXIT
+  exit "$result"
+fi
 opts=()
-if [[ $mode == test-forward ]]; then
+if [[ $mode == test-* ]]; then
   [[ -t 0 && -t 1 ]] || fail 'Проверка колёс требует терминала оператора.'
   opts=(-it)
+  set -- --domain "$ROS_DOMAIN_ID"
 fi
 docker exec "${opts[@]}" "$id" robot-entrypoint python3 -m robocar_hardware.bench "$mode" "$@"
 if [[ $mode == shutdown ]]; then

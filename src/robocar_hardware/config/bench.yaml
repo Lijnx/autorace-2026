@@ -1,11 +1,29 @@
-# Wheels off the floor. The program also imposes hard upper bounds.
+# test-forward: wheels off the floor only. Speed cap applies to all tests.
 speed_m_s: 0.10
 duration_s: 1.0
 scan_timeout_s: 0.35
 odom_timeout_s: 0.35
 laser_yaw_rad: 3.141592653589793
 front_half_angle_rad: 0.70
-clearance_m: 0.60  # from lidar; about 0.20 m to front edge
+clearance_m: 0.60  # from lidar: forward projection on stand, full sector on floor
+
+# Straight floor trials, measured in the initial base_footprint frame.
+meter:
+  camera_timeout_s: 0.30
+  approach_m: 0.12
+  approach_speed_m_s: 0.05
+  max_left_m: 0.05
+  max_yaw_rad: 0.087  # about 5 degrees
+  max_speed_m_s: 0.12   # measured speed, independent of the command cap
+  max_side_speed_m_s: 0.04
+  max_yaw_rate_rad_s: 0.30
+  max_odom_error_m: 0.04  # position vs integral of forward velocity
+  feedback_timeout_s: 0.35
+  progress_m: 0.01
+  stall_s: 1.5
+  timeout_s: 15.0
+  short_timeout_s: 4.0
+  distance_tolerance_m: 0.03
 
 # Reference profile for this stand. Read back over DDS; never written.
 profile:
