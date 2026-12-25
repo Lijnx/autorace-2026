@@ -284,6 +284,7 @@ if docker run --rm --init \
                 robocar_lane \
                 lidar_perception \
                 motion_control \
+                mission_handlers \
             --build-base .docker/colcon/build \
             --install-base .docker/colcon/install \
 
