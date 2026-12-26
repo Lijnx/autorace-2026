@@ -1,7 +1,7 @@
 detector_node:
   ros__parameters:
 
-    backend: pytorch
+    backend: opencv
     model_path: /ws/models/best.pt
 
     camera_topic: /camera/image_raw

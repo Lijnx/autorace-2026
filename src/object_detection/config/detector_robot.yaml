@@ -1,7 +1,7 @@
 detector_node:
   ros__parameters:
 
-    backend: rknn
+    backend: opencv
     model_path: /ws/models/best.rknn
 
     camera_topic: /camera/image_raw

@@ -205,10 +205,17 @@ class DetectorNode(Node):
                 validate_classes=self.validate_classes,
             )
 
+        elif self.backend_type == 'opencv':
+            from object_detection.backends.opencv_backend import (
+                OpenCVBackend,
+            )
+
+            self.backend = OpenCVBackend()
+
         else:
             raise ValueError(
                 f'Unsupported detection backend: {self.backend_type}. '
-                'Expected "pytorch" or "rknn".'
+                'Expected "pytorch", "rknn" or "opencv".'
             )
 
         # --------------------------------------------------
@@ -259,7 +266,7 @@ class DetectorNode(Node):
         self.publish_status()
 
         self.get_logger().info(
-            'YOLO detector initialized successfully'
+            'Object detector initialized successfully'
         )
 
         self.get_logger().info(

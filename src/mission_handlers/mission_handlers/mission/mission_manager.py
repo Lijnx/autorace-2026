@@ -14,6 +14,11 @@ class MissionManager(Node):
         super().__init__('mission_manager')
 
         self.declare_parameter('control_rate_hz', 5.0)
+        self.declare_parameter('traffic_timeout', 120.0)
+        self.declare_parameter(
+            'test_start_without_traffic_light',
+            False,
+        )
         self.declare_parameter('start_timeout', 45.0)
         self.declare_parameter('track_timeout', 240.0)
         self.declare_parameter('barrier_timeout', 120.0)
@@ -21,6 +26,14 @@ class MissionManager(Node):
         self.declare_parameter('camera_fault_grace', 3.0)
 
         self.start_timeout = float(self.get_parameter('start_timeout').value)
+        self.traffic_timeout = float(
+            self.get_parameter('traffic_timeout').value
+        )
+        self.test_start_without_traffic_light = bool(
+            self.get_parameter(
+                'test_start_without_traffic_light'
+            ).value
+        )
         self.track_timeout = float(self.get_parameter('track_timeout').value)
         self.barrier_timeout = float(self.get_parameter('barrier_timeout').value)
         self.finish_timeout = float(self.get_parameter('finish_timeout').value)
@@ -28,7 +41,8 @@ class MissionManager(Node):
             self.get_parameter('camera_fault_grace').value
         )
 
-        self.state = 'START_SEQUENCE'
+        self.state = 'WAIT_GREEN'
+        self.green_confirmed = False
         self.state_entered = time.monotonic()
 
         self.barrier_state = None
@@ -78,6 +92,12 @@ class MissionManager(Node):
             self._motion_callback,
             transient_qos,
         )
+        self.create_subscription(
+            String,
+            '/mission/traffic_light/status',
+            self._traffic_light_callback,
+            transient_qos,
+        )
 
         rate = max(1.0, float(self.get_parameter('control_rate_hz').value))
         self.timer = self.create_timer(1.0 / rate, self._tick)
@@ -97,6 +117,18 @@ class MissionManager(Node):
 
     def _motion_callback(self, msg):
         self.motion_state = msg.data.strip().upper()
+
+    def _traffic_light_callback(self, msg):
+        traffic_state = msg.data.strip().upper()
+
+        if traffic_state == 'GREEN_CONFIRMED':
+            if not self.green_confirmed:
+                self.get_logger().info(
+                    'Green traffic light confirmed. '
+                    'Start sequence authorized.'
+                )
+
+            self.green_confirmed = True
 
     def _set_state(self, state):
         if state == self.state:
@@ -142,7 +174,19 @@ class MissionManager(Node):
     def _tick(self):
         elapsed = time.monotonic() - self.state_entered
 
-        if self.state == 'START_SEQUENCE':
+        if self.state == 'WAIT_GREEN':
+            if (
+                self.green_confirmed
+                or self.test_start_without_traffic_light
+            ):
+                self._set_state('START_SEQUENCE')
+
+            elif elapsed > self.traffic_timeout:
+                self._fault(
+                    'Green traffic light was not confirmed in time'
+                )
+
+        elif self.state == 'START_SEQUENCE':
             if self.motion_state == 'BRAKE_COMPLETE':
                 self._set_state('FOLLOW_TRACK')
             elif elapsed > self.start_timeout:

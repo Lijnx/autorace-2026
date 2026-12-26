@@ -14,6 +14,7 @@ setup(
     packages=[
         package_name,
         package_name + '.backends',
+        package_name + '.vision',
     ],
 
     data_files=[
