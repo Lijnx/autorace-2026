@@ -74,6 +74,10 @@ docker exec autorace-preview robot-entrypoint ros2 node info /lane_follower
 
 ### Калибровка камеры 640×480
 
+Для съёмки [шахматной мишени](chessboard-a4-10x7-25mm.pdf) на неподвижном роботе заблокируй Safety и освободи камеру. На ноутбуке, после проверки ключа SSH, выполни `python3 tools/robot/photos.py "$ROBOT" --series chessboard`. Открой `http://127.0.0.1:8080/`, сохраняй снимки пробелом. [Скрипт](../tools/robot/photos.py) использует отдельный контейнер `autorace-robot:lyrical` без Pixhawk. На первом снимке он фиксирует фокус и записывает его в `focus.txt`. Для другой настройки выбери новое имя серии. Останови сервер через Ctrl-C.
+
+Каталог съёмки на Orange Pi — `~/autorace-2026/local/calibration/chessboard/`, даже если стенд запускается из `~/autorace-fix`. Скопируй новую серию на ноутбук: `rsync -a "$ROBOT:autorace-2026/local/calibration/chessboard" local/calibration/`. Не смешивай снимки из разных серий.
+
 Для серии с девятью на шесть **внутренними углами** и постоянным фокусом положить PNG и `focus.txt` в `local/calibration/chessboard`. Из корня репозитория на ноутбуке, указав новый каталог результатов:
 
 ```bash

@@ -1,0 +1,2 @@
+# Keep the calibration target's byte offsets and line endings intact.
+*.pdf binary
