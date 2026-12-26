@@ -1,4 +1,3 @@
-"""High-level race state machine. This node never publishes velocity commands."""
 
 import time
 
@@ -15,14 +14,12 @@ class MissionManager(Node):
         super().__init__('mission_manager')
 
         self.declare_parameter('control_rate_hz', 5.0)
-        self.declare_parameter('traffic_timeout', 120.0)
         self.declare_parameter('start_timeout', 45.0)
         self.declare_parameter('track_timeout', 240.0)
         self.declare_parameter('barrier_timeout', 120.0)
         self.declare_parameter('finish_timeout', 240.0)
         self.declare_parameter('camera_fault_grace', 3.0)
 
-        self.traffic_timeout = float(self.get_parameter('traffic_timeout').value)
         self.start_timeout = float(self.get_parameter('start_timeout').value)
         self.track_timeout = float(self.get_parameter('track_timeout').value)
         self.barrier_timeout = float(self.get_parameter('barrier_timeout').value)
@@ -31,10 +28,9 @@ class MissionManager(Node):
             self.get_parameter('camera_fault_grace').value
         )
 
-        self.state = 'WAIT_TRAFFIC_LIGHT'
+        self.state = 'START_SEQUENCE'
         self.state_entered = time.monotonic()
 
-        self.traffic_state = None
         self.barrier_state = None
         self.stop_line_state = None
         self.finish_state = None
@@ -58,12 +54,6 @@ class MissionManager(Node):
             durability=DurabilityPolicy.TRANSIENT_LOCAL,
         )
 
-        self.create_subscription(
-            String,
-            '/mission/traffic_light/status',
-            self._traffic_callback,
-            transient_qos,
-        )
         self.create_subscription(
             String,
             '/mission/barrier/status',
@@ -93,11 +83,8 @@ class MissionManager(Node):
         self.timer = self.create_timer(1.0 / rate, self._tick)
 
         self.get_logger().info(
-            'Mission Manager started: WAIT_TRAFFIC_LIGHT / HOLD'
+            f'Mission Manager started: {self.state}'
         )
-
-    def _traffic_callback(self, msg):
-        self.traffic_state = msg.data.strip().upper()
 
     def _barrier_callback(self, msg):
         self.barrier_state = msg.data.strip().upper()
@@ -115,16 +102,14 @@ class MissionManager(Node):
         if state == self.state:
             return
 
-        previous = self.state
+        self.get_logger().info(
+            f'Mission state: {self.state} -> {state}'
+        )
         self.state = state
         self.state_entered = time.monotonic()
 
-        self.get_logger().info(
-            f'MISSION: {previous} -> {state}'
-        )
-
     def _fault(self, reason):
-        self.get_logger().error(f'MISSION FAULT: {reason}')
+        self.get_logger().error(f'Mission FAULT: {reason}')
         self._set_state('FAULT')
 
     def _publish_outputs(self):
@@ -157,17 +142,13 @@ class MissionManager(Node):
     def _tick(self):
         elapsed = time.monotonic() - self.state_entered
 
-        if self.state == 'WAIT_TRAFFIC_LIGHT':
-            if self.traffic_state == 'GREEN_CONFIRMED':
-                self._set_state('START_SEQUENCE')
-            elif elapsed > self.traffic_timeout:
-                self._fault('Traffic light was not confirmed GREEN in time')
-
-        elif self.state == 'START_SEQUENCE':
+        if self.state == 'START_SEQUENCE':
             if self.motion_state == 'BRAKE_COMPLETE':
                 self._set_state('FOLLOW_TRACK')
             elif elapsed > self.start_timeout:
-                self._fault('Initial acceleration/braking sequence timed out')
+                self._fault(
+                    'Initial acceleration/braking sequence timed out'
+                )
 
         elif self.state == 'FOLLOW_TRACK':
             if self.stop_line_state == 'STOP':
@@ -177,9 +158,6 @@ class MissionManager(Node):
                 and elapsed > self.camera_fault_grace
             ):
                 self._fault('Stop-line camera unavailable')
-
-            elif elapsed > self.track_timeout:
-                self._fault('Timed out while following the track')
 
         elif self.state == 'WAIT_BARRIER':
             if self.barrier_state == 'OPEN':
@@ -211,8 +189,7 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        rclpy.shutdown()
 
 
 if __name__ == '__main__':

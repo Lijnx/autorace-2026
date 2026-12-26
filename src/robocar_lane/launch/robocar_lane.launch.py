@@ -168,6 +168,7 @@ def setup(context):
                 'barrier_timeout': 120.0,
                 'finish_timeout': 240.0,
                 'camera_fault_grace': 3.0,
+                'test_start_without_traffic_light': True,
             }],
         ),
     ])
