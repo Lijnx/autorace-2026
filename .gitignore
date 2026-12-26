@@ -8,6 +8,7 @@ rosbag2_*/
 *.bag
 *.db3
 *.mcap
+*.bak
 
 # Local experiments, profiles and downloads
 /local/

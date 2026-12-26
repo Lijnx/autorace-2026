@@ -29,6 +29,8 @@ setup(
             'parking_handler = mission_handlers.parking.parking_handler:main',
             'barrier_handler = mission_handlers.barrier.barrier_handler:main',
             'finish_handler = mission_handlers.finish.finish_handler:main',
+            'stop_line_handler = mission_handlers.stop_line.stop_line_handler:main',
+            'mission_manager = mission_handlers.mission.mission_manager:main',
         ],
     },
 )

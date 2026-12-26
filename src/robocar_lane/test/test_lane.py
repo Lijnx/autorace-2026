@@ -14,7 +14,7 @@ from robocar_lane.vision import LaneDetector
 
 HERE = Path(__file__).resolve().parent
 PARAMS = yaml.safe_load(
-    (HERE.parent / 'config' / 'lane.yaml').read_text()
+    (HERE.parents[2] / 'lane_vision' / 'config' / 'lane.yaml').read_text()
 )['lane_follower']['ros__parameters']
 
 

@@ -3,19 +3,13 @@ import time
 import torch
 from ultralytics import YOLO
 
-
-EXPECTED_CLASSES = [
-    'traffic_light_red',
-    'traffic_light_yellow',
-    'traffic_light_green',
-    'parking_free',
-    'parking_occupied',
-    'barrier_open',
-    'barrier_closed',
-]
+from object_detection.backends.base_backend import (
+    DetectionBackend,
+    EXPECTED_CLASSES,
+)
 
 
-class PyTorchBackend:
+class PyTorchBackend(DetectionBackend):
 
     def __init__(
         self,

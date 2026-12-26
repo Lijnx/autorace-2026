@@ -12,10 +12,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /ws
 
 # Ultralytics для загрузки исходной модели .pt.
-# Torch устанавливается отдельно из CPU-репозитория.
+# CPU по умолчанию; CUDA-репозиторий можно выбрать при сборке.
+ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
+
 RUN python3 -m pip install --break-system-packages \
     --no-cache-dir \
-    --index-url https://download.pytorch.org/whl/cpu \
+    --index-url ${TORCH_INDEX_URL} \
     torch torchvision
 
 RUN python3 -m pip install --break-system-packages \

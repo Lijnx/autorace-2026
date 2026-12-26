@@ -3,6 +3,7 @@
 import time
 
 import rclpy
+from rclpy.qos import QoSProfile, DurabilityPolicy
 from rclpy.node import Node
 from std_msgs.msg import String
 from vision_msgs.msg import Detection2DArray
@@ -51,7 +52,10 @@ class TrafficLightHandler(Node):
         self.state_publisher = self.create_publisher(
             String,
             '/mission/traffic_light/status',
-            10,
+            QoSProfile(
+                depth=1,
+                durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            ),
         )
 
         self.detections_subscription = self.create_subscription(

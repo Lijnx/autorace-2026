@@ -14,7 +14,7 @@ from nav_msgs.msg import OccupancyGrid
 from geometry_msgs.msg import Quaternion
 from ament_index_python.packages import get_package_share_directory
 
-from robocar_lane.vision import LaneDetector
+from lane_vision.vision import LaneDetector
 
 
 class FusedMap(Node):
@@ -77,7 +77,7 @@ class FusedMap(Node):
         self.get_logger().info('Costmap output: /perception/local_costmap')
 
     def load_camera_parameters(self):
-        package_path = get_package_share_directory('robocar_lane')
+        package_path = get_package_share_directory('lane_vision')
         with open(package_path + '/config/lane.yaml', 'r') as file:
             config = yaml.safe_load(file)
         self.camera_params = config['lane_follower']['ros__parameters']

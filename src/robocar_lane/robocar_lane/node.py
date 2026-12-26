@@ -31,7 +31,7 @@ def yaw_of(q):
 class LaneFollower(Node):
     def __init__(self):
         super().__init__('lane_follower')
-        config = Path(get_package_share_directory('robocar_lane')) / 'config' / 'lane.yaml'
+        config = Path(get_package_share_directory('lane_vision')) / 'config' / 'lane.yaml'
         defaults = yaml.safe_load(config.read_text())['lane_follower']['ros__parameters']
         self.p = {
             key: self.declare_parameter(key, value, ParameterDescriptor(read_only=True)).value

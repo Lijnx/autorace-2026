@@ -17,7 +17,7 @@ from vision_msgs.msg import (
     ObjectHypothesisWithPose,
 )
 
-from object_detection.backends.pytorch_backend import PyTorchBackend
+# Backends are imported lazily so the robot does not need PyTorch.
 
 
 class DetectorNode(Node):
@@ -28,6 +28,8 @@ class DetectorNode(Node):
         # --------------------------------------------------
         # Parameters
         # --------------------------------------------------
+
+        self.declare_parameter('backend', 'pytorch')
 
         self.declare_parameter(
             'model_path',
@@ -164,15 +166,50 @@ class DetectorNode(Node):
         # Load model
         # --------------------------------------------------
 
-        self.get_logger().info('Loading YOLO model...')
-
-        self.backend = PyTorchBackend(
-            model_path=self.model_path,
-            device=self.device,
-            confidence=self.confidence,
-            image_size=self.image_size,
-            validate_classes=self.validate_classes,
+        self.backend_type = (
+            self.get_parameter('backend')
+            .get_parameter_value()
+            .string_value
+            .strip()
+            .lower()
         )
+
+        self.get_logger().info(
+            f'Backend: {self.backend_type}'
+        )
+
+        self.get_logger().info('Loading detection backend...')
+
+        if self.backend_type == 'pytorch':
+            from object_detection.backends.pytorch_backend import (
+                PyTorchBackend,
+            )
+
+            self.backend = PyTorchBackend(
+                model_path=self.model_path,
+                device=self.device,
+                confidence=self.confidence,
+                image_size=self.image_size,
+                validate_classes=self.validate_classes,
+            )
+
+        elif self.backend_type == 'rknn':
+            from object_detection.backends.rknn_backend import (
+                RKNNBackend,
+            )
+
+            self.backend = RKNNBackend(
+                model_path=self.model_path,
+                confidence=self.confidence,
+                image_size=self.image_size,
+                validate_classes=self.validate_classes,
+            )
+
+        else:
+            raise ValueError(
+                f'Unsupported detection backend: {self.backend_type}. '
+                'Expected "pytorch" or "rknn".'
+            )
 
         # --------------------------------------------------
         # Publishers

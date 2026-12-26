@@ -11,7 +11,11 @@ from nav_msgs.msg import Odometry
 
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import QoSProfile, ReliabilityPolicy
+from rclpy.qos import (
+    DurabilityPolicy,
+    QoSProfile,
+    ReliabilityPolicy,
+)
 
 from std_msgs.msg import Bool, String
 from visualization_msgs.msg import Marker, MarkerArray
@@ -35,7 +39,7 @@ class MotionControlNode(Node):
         self.declare_parameter('control_rate_hz', 20.0)
         self.declare_parameter('brake_hold_sec', 1.0)
         self.declare_parameter('park_hold_sec', 2.0)
-        self.declare_parameter('default_mode', 'RAW_CMD')
+        self.declare_parameter('default_mode', 'HOLD')
         self.declare_parameter('odom_log_period_sec', 1.0)
         # accel/brake zone supervisor (odom-distance based)
         self.declare_parameter('accel_stop_enable', True)
@@ -78,7 +82,16 @@ class MotionControlNode(Node):
         self.create_subscription(String, '/state_machine/mode', self.mode_callback, 10)
 
         self.cmd_pub = self.create_publisher(TwistStamped, '/cmd_vel', 10)
-        self.status_pub = self.create_publisher(String, '/motion_control/status', 10)
+        status_qos = QoSProfile(
+            depth=1,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+
+        self.status_pub = self.create_publisher(
+            String,
+            '/motion_control/status',
+            status_qos,
+        )
         self.markers_pub = self.create_publisher(MarkerArray, '/control/debug_markers', 10)
 
         rate_hz = float(self.get_parameter('control_rate_hz').value)
@@ -100,8 +113,25 @@ class MotionControlNode(Node):
 
     def mode_callback(self, msg: String) -> None:
         new_mode = msg.data.strip().upper()
+
         if new_mode != self.mode:
+            previous_mode = self.mode
             self.mode = new_mode
+
+            # Start measuring the initial acceleration zone from first release.
+            if (
+                previous_mode == 'HOLD'
+                and new_mode == 'RAW_CMD'
+                and self.accel_phase != 'done'
+            ):
+                self.path_len = 0.0
+                self.accel_hold_start = None
+                self.accel_phase = 'accel'
+                self.start_xy = self.last_odom_xy
+
+                self.get_logger().info(
+                    'Initial movement released: odometry path counter reset'
+                )
 
     def odom_callback(self, msg: Odometry) -> None:
         x = float(msg.pose.pose.position.x)
@@ -152,7 +182,7 @@ class MotionControlNode(Node):
         base = evaluate_watchdog_and_mode(
             now_sec=now_s,
             emergency_stop=self.emergency_stop,
-            mode='RAW_CMD',
+            mode=self.mode,
             last_cmd_raw_sec=self.last_cmd_raw_sec,
             raw_v=self.raw_v,
             raw_omega=self.raw_omega,
@@ -166,6 +196,14 @@ class MotionControlNode(Node):
             zone_target_xy=None,
             mode_max_speed=None,
         )
+        if self.mode == 'HOLD':
+            self.current_v = 0.0
+            self.current_omega = 0.0
+
+            self._publish_cmd_vel(0.0, 0.0)
+            self._log_odom(now_s)
+            self._publish_debug_markers()
+            return
 
         if base.reason in ('emergency_stop', 'stale_cmd_raw'):
             self.current_v = 0.0

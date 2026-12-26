@@ -4,6 +4,9 @@ import os
 
 package_name = 'object_detection'
 
+package_dir = os.path.dirname(os.path.abspath(__file__))
+os.chdir(package_dir)
+
 setup(
     name=package_name,
     version='0.1.0',

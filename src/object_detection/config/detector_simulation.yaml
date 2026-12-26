@@ -1,0 +1,19 @@
+detector_node:
+  ros__parameters:
+
+    backend: pytorch
+    model_path: /ws/models/best.pt
+
+    camera_topic: /camera/image_raw
+
+    # auto selects CUDA when available, otherwise CPU.
+    device: auto
+
+    confidence: 0.25
+    image_size: 640
+    max_fps: 5.0
+    stale_timeout: 1.0
+
+    publish_debug: true
+    validate_classes: true
+    status_interval: 5.0

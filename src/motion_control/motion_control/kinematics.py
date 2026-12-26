@@ -85,6 +85,8 @@ def evaluate_watchdog_and_mode(
 ) -> ControlDecision:
     if emergency_stop:
         return ControlDecision(0.0, 0.0, 'emergency_stop')
+    if mode == 'HOLD':
+        return ControlDecision(0.0, 0.0, 'hold')
 
     speed_cap = max_speed if mode_max_speed is None else min(max_speed, mode_max_speed)
     rx, ry, ryaw = robot_xy_yaw

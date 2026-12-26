@@ -3,6 +3,7 @@
 import time
 
 import rclpy
+from rclpy.qos import QoSProfile, DurabilityPolicy
 from rclpy.node import Node
 from std_msgs.msg import String
 from vision_msgs.msg import Detection2DArray
@@ -38,7 +39,12 @@ class BarrierHandler(Node):
         self.current_state = None
 
         self.state_publisher = self.create_publisher(
-            String, '/mission/barrier/status', 10
+            String,
+            '/mission/barrier/status',
+            QoSProfile(
+                depth=1,
+                durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            ),
         )
 
         self.detections_subscription = self.create_subscription(

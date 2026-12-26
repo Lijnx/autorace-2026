@@ -12,7 +12,6 @@ setup(
         ('share/ament_index/resource_index/packages', ['resource/' + name]),
         ('share/' + name, ['package.xml']),
         ('share/' + name + '/launch', glob('launch/*.launch.py')),
-        ('share/' + name + '/config', glob('config/*')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
