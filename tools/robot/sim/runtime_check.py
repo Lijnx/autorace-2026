@@ -3,11 +3,12 @@ import math
 import os
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 from threading import Thread
 import time
 
 from ardupilot_msgs.msg import Status
-from ardupilot_msgs.srv import ModeSwitch
+from ardupilot_msgs.srv import ArmMotors, ModeSwitch
 from builtin_interfaces.msg import Time
 from geometry_msgs.msg import PoseStamped, TwistStamped
 import rclpy
@@ -17,9 +18,10 @@ from rclpy.parameter import Parameter
 from rclpy.qos import qos_profile_sensor_data as sensor
 from rcl_interfaces.srv import GetParameters
 from robocar_hardware.bench import Bench
-from robocar_hardware.meter import TARGETS
+from robocar_hardware.meter import TARGETS, TRIALS, legs
 from robocar_runtime.runtime import Runtime
 from sensor_msgs.msg import Image, LaserScan
+from std_srvs.srv import Trigger
 
 
 class Model(Node):
@@ -28,9 +30,26 @@ class Model(Node):
         super().__init__('ap', start_parameter_services=False)
         self.profile = dict(cfg['profile'], DDS_DOMAIN_ID=self.context.get_domain_id())
         self.scenario = scenario
-        self.mode = 15
+        self.wheels = scenario.startswith('wheels')
+        self.floor = scenario.startswith('floor_')
+        self.mode = 4 if self.wheels or self.floor else 15
+        self.armed = self.mode == 15
+        self.arm_requests = []
+        if self.wheels or self.floor:
+            self.profile.update(cfg['wheel_checks'])
+            self.profile.update(cfg['wheel_profile'])
+            if self.floor:
+                self.profile.update(cfg['floor_checks'])
+            self.profile['STAT_BOOTCNT'] = 85
+            if scenario in ('wheels_bad_profile', 'floor_bad_profile'):
+                self.profile['WRC2_RATE_I'] = 2.
         self.holds = 0
+        self.hold_transitions = 0
         self.commands = []
+        self.motion = []
+        self.yaw = self.rate = self.x = self.y = 0.
+        self.hold_start = None
+        self.guided_count = 0
         self.speed = self.distance = 0.
         self.last = time.monotonic()
         self.clock_out = self.create_publisher(Time, '/ap/time', sensor)
@@ -47,6 +66,8 @@ class Model(Node):
                               range_min=0.05, range_max=12., ranges=[2.]*720)
         self.scan.header.frame_id = 'laser_frame'
         self.create_service(ModeSwitch, '/ap/mode_switch', self.hold)
+        self.create_service(ArmMotors, '/ap/arm_motors', self.arm)
+        self.create_service(Trigger, '/ap/prearm_check', self.prearm)
         self.create_service(GetParameters, '/ap/get_parameters', self.params)
         self.create_timer(0.2, self.status)
         self.create_timer(0.1, self.sensors)
@@ -56,7 +77,7 @@ class Model(Node):
         return self.get_clock().now().to_msg()
 
     def status(self):
-        state = Status(vehicle_type=1, mode=self.mode, armed=True, flying=True)
+        state = Status(vehicle_type=1, mode=self.mode, armed=self.armed, flying=self.armed)
         state.header.stamp = self.now()
         self.clock_out.publish(state.header.stamp)
         self.states.publish(state)
@@ -66,18 +87,54 @@ class Model(Node):
                            for k in request.names]
         return response
 
+    def prearm(self, request, response):
+        response.success = self.scenario not in ('wheels_prearm', 'floor_prearm')
+        response.message = 'prearm'
+        return response
+
+    def arm(self, request, response):
+        self.arm_requests.append(request.arm)
+        if not request.arm and not self.armed:
+            response.result = False
+            return response
+        if request.arm and self.scenario == 'wheels_arm_denied':
+            response.result = False
+            return response
+        self.armed = request.arm
+        response.result = True
+        return response
+
     def hold(self, request, response):
-        assert request.mode == 4
-        self.holds += 1
-        self.mode = response.curr_mode = 4
+        assert self.scenario not in ('wheels_used_boot', 'wheels_wrong_boot')
+        assert request.mode == 4 or ((self.wheels or self.floor or self.scenario == 'resume')
+                                     and request.mode == 15)
+        self.holds += int(request.mode == 4)
+        if request.mode == 4 and self.mode != 4:
+            self.hold_start = time.monotonic()
+        if request.mode == 15:
+            self.guided_count += 1
+            if self.scenario == 'floor_resume_denied' and self.guided_count == 2:
+                response.status = False
+                return response
+        self.hold_transitions += int(request.mode == 4 and self.mode != 4)
+        self.mode = response.curr_mode = request.mode
         response.status = True
         return response
 
     def command(self, msg):
-        assert msg.twist.angular.z == 0 and 0 <= msg.twist.linear.x <= 0.10
+        assert 0 <= msg.twist.linear.x <= 0.10 and abs(msg.twist.angular.z) <= .30
+        assert not (msg.twist.angular.z and msg.twist.linear.x)
         self.integrate()
         self.commands.append(msg.twist.linear.x)
-        self.speed = msg.twist.linear.x
+        self.rate = msg.twist.angular.z
+        self.motion.append((time.monotonic(), self.commands[-1], self.rate))
+        stalled = self.scenario == 'floor_drive_timeout' or (
+            self.scenario == 'floor_delayed' and len(self.commands) <= 17)
+        self.speed = 0. if stalled else msg.twist.linear.x
+        if self.scenario == 'wheels_usb_disarm' and len(self.commands) == 6:
+            self.armed = False
+            self.speed = 0.
+            self.status()
 
     def fault(self, name):
         return self.scenario == name and len(self.commands) >= 5
@@ -85,37 +142,163 @@ class Model(Node):
     def integrate(self):
         now = time.monotonic()
         self.distance += self.speed * (now-self.last)
+        self.x += self.speed * math.cos(self.yaw) * (now-self.last)
+        self.y += self.speed * math.sin(self.yaw) * (now-self.last)
+        self.yaw += self.rate * (now-self.last)
         self.last = now
 
     def sensors(self):
         self.integrate()
-        if not self.fault('stale_scan'):
+        paused = (self.hold_start and self.mode == 4 and self.armed
+                  and time.monotonic()-self.hold_start > 1.)
+        if paused and self.scenario == 'floor_resume_disarm':
+            self.armed = False
+            self.status()
+        if paused and self.scenario == 'floor_resume_obstacle':
+            self.scan.ranges[0] = .45
+        if self.fault('floor_turn_obstacle'):
+            self.scan.ranges[360] = .15  # behind lidar, in the swept disk
+        if not any(self.fault(k) for k in ('stale_scan', 'wheels_stale_scan', 'floor_stale_scan')):
             self.scan.header.stamp = self.now()
+            if self.wheels:
+                self.scan.ranges[0] = 0.12
             if self.fault('obstacle') or self.fault('forward_clearance'):
                 self.scan.ranges[0] = 0.4
             if self.fault('forward_obstacle'):
                 self.scan.ranges[0] = 0.23
             if self.fault('forward_side') or self.fault('short_side'):
                 self.scan.ranges[-80] = 0.5245
+            if self.scenario == 'floor_blocked' or self.fault('floor_obstacle'):
+                self.scan.ranges[0] = .52
+            if self.fault('floor_corner'):
+                self.scan.ranges[270] = .17
             self.lidar.publish(self.scan)
-        if self.fault('stale_odom'):
+        if any(self.fault(k) for k in ('stale_odom', 'wheels_stale_odom', 'floor_stale_odom')):
             return
         p, t = PoseStamped(), TwistStamped()
         p.header.stamp = self.now()
         p.header.frame_id = 'base_link'
         t.header = p.header
-        p.pose.position.x = 0. if self.scenario == 'no_progress' else self.distance
-        p.pose.orientation.w = 1.
-        t.twist.linear.x = 0. if self.scenario == 'no_progress' else self.speed
-        if self.fault('abnormal_velocity'):
+        p.pose.position.x = self.x
+        if paused and self.scenario == 'floor_resume_drift':
+            p.pose.position.x += .007
+        p.pose.position.y = self.y
+        p.pose.orientation.w = math.cos(self.yaw/2)
+        p.pose.orientation.z = math.sin(self.yaw/2)
+        # AP velocities are ENU. Runtime rotates them into base_footprint.
+        t.twist.linear.x = self.speed*math.cos(self.yaw)
+        t.twist.linear.y = self.speed*math.sin(self.yaw)
+        t.twist.angular.z = self.rate
+        if self.fault('abnormal_velocity') or self.fault('wheels_abnormal_velocity'):
             t.twist.linear.y = -21.91  # previously observed on the stationary stand
+        if self.scenario == 'floor_false_rest' or self.fault('floor_abnormal_velocity'):
+            t.twist.linear.x = -24.52469  # boot 98, 26 Dec
         self.pose.publish(p)
         self.twist.publish(t)
 
     def camera(self):
-        if not self.fault('stale_camera'):
+        if not self.fault('stale_camera') and not self.fault('floor_stale_camera'):
             self.frame.header.stamp = self.now()
             self.image.publish(self.frame)
+
+
+def check_resume(bench, model):
+    """Reproduce a planned stop and explicit restart, inside the simulator only."""
+    bench.wait(2.)
+    bench.check_inputs()
+    publisher = bench.create_publisher(TwistStamped, '/cmd_vel', 1)
+    assert bench.wait(1., lambda: publisher.get_subscription_count() > 0)
+    mode = bench.create_client(ModeSwitch, '/ap/mode_switch')
+    for session in range(2):
+        bench.request(bench.ready, Trigger.Request())
+        bench.check_inputs(publisher)
+        first = len(model.commands)
+        bench.pulse(publisher)
+        bench.wait(.4)
+        commands = model.commands[first:]
+        assert len(commands) >= 9 and commands[-1] == 0 and min(commands[:-1]) > 0
+        assert model.armed and model.mode == 4 and model.holds == session + 1
+        if session == 0:
+            stopped = len(model.commands)
+            # A positive command in Hold must not start a new session.
+            bench.send(publisher, .1)
+            bench.wait(.5)
+            assert model.mode == 4 and len(model.commands) == stopped
+            result = bench.request(mode, ModeSwitch.Request(mode=15))
+            assert result.status and result.curr_mode == 15
+            assert bench.wait(1., lambda: (s := bench.fresh_status()) is not None
+                              and s.mode == 15 and s.armed and s.flying and not s.failsafe)
+            # Guided alone must not replay the old command, either.
+            bench.wait(.4)
+            assert len(model.commands) == stopped
+    assert model.arm_requests == []
+    print(f'resume: commands={len(model.commands)}, holds={model.holds}, no Arm calls')
+
+
+def check_floor(bench, model):
+    case = model.scenario.removeprefix('floor_')
+    expected = {'blocked': 'obstacle', 'corner': 'obstacle_near_body',
+                'false_rest': 'not_stationary', 'bad_profile': 'WRC2_RATE_I',
+                'used_boot': 'Повторный Arm', 'wrong_boot': 'STAT_BOOTCNT'}
+    expected.update(resume_drift='stationary_odom_drift', resume_obstacle='obstacle',
+                    resume_denied='отклонил режим', resume_disarm='hold_lost')
+    action = {'meter': 'test-meter', 'delayed': 'test-meter', 'check': 'check-floor',
+              'turn_obstacle': 'test-left'}.get(case, 'test-short')
+    # floor_corner already injects an obstacle near a rear corner.
+    if case == 'route':
+        action = 'test-corner'
+    elif case.startswith('resume_') or case in ('resume', 'left', 'right'):
+        action = 'test-'+case.split('_')[0]
+    success = case in ('short', 'meter', 'check', 'delayed', 'route', 'resume', 'left', 'right')
+    with TemporaryDirectory() as directory:
+        attempts = Path(directory)
+        marker = attempts / 'boot-85.once'
+        if case == 'used_boot':
+            marker.touch()
+        try:
+            bench.wrc_test(action, 84 if case == 'wrong_boot' else 85, attempts)
+        except RuntimeError as exc:
+            if success or expected.get(case, case) not in str(exc):
+                raise
+        else:
+            assert success, 'expected rejection'
+        assert not model.armed and model.mode == 4
+        if case in ('check', 'blocked', 'false_rest', 'bad_profile', 'used_boot', 'wrong_boot', 'prearm'):
+            assert not model.commands and not model.arm_requests
+            assert marker.exists() == (case in ('used_boot', 'prearm'))
+            assert model.holds == int(case == 'prearm')
+        elif action in TRIALS:
+            assert marker.exists()
+            assert model.arm_requests == ([True] if case == 'resume_disarm' else [True, False])
+            stops = [i for i, (_, v, w) in enumerate(model.motion) if not v and not w]
+            trials = legs(bench.cfg, action)
+            assert model.hold_transitions == len(stops) == (len(trials) if success else 1)
+            assert stops[-1] == len(model.motion)-1
+            assert model.guided_count == (len(trials) if success else 1+int(case == 'resume_denied'))
+            start = 0
+            for stop, run in zip(stops, trials):
+                if start:
+                    assert model.motion[start][0]-model.motion[start-1][0] >= 3.
+                active = model.motion[start:stop]
+                assert active and all((v == 0 and run.direction*w > 0) if run.direction
+                                      else (v > 0 and w == 0) for _, v, w in active)
+                start = stop+1
+            if success:
+                assert abs(model.yaw - sum(r.direction for r in trials)*math.pi/2) < .105
+                assert abs(model.distance - sum(r.target for r in trials if not r.direction)) < .03
+        else:
+            assert marker.exists() and model.arm_requests == [True, False]
+            print(f'Hold requests={model.holds}, transitions={model.hold_transitions}')
+            # The finalizer also requests Hold if Disarm status has not arrived yet.
+            assert model.holds in (1, 2) and model.hold_transitions == 1
+            assert model.commands[-1] == 0 and min(model.commands[:-1]) > 0
+            if success:
+                assert abs(model.distance - TARGETS[action]) <= .03
+            elif case == 'drive_timeout':
+                assert model.distance == 0. and 37 <= len(model.commands) <= 41
+            else:
+                assert len(model.commands) <= 11
+        print(f'{model.scenario}: commands={len(model.commands)}, Hold, Disarmed')
 
 
 def main(scenario):
@@ -135,6 +318,51 @@ def main(scenario):
         if not bench.wait(6, lambda: all(k in bench.last for k in
                                          ('/odom', '/scan', '/camera/image_raw'))):
             raise RuntimeError(f'No sensor data: {list(bench.last)}')
+        if scenario == 'resume':
+            check_resume(bench, model)
+            return
+        if model.floor:
+            check_floor(bench, model)
+            return
+        if model.wheels:
+            _, _, fault = scenario.partition('_')
+            try:
+                with TemporaryDirectory() as directory:
+                    attempts = Path(directory)
+                    if fault == 'used_boot':
+                        (attempts / 'boot-85.once').touch()
+                    steady = fault == 'steady'
+                    watchdog = fault == 'watchdog'
+                    if steady or watchdog:
+                        fault = ''
+                    bench.wheel_test(84 if fault == 'wrong_boot' else 85, attempts,
+                                     steady=steady, watchdog=watchdog)
+                    assert (attempts / 'boot-85.once').exists()
+            except RuntimeError as exc:
+                expected = {'bad_profile': 'WRC2_RATE_I', 'arm_denied': 'Arm отклонён',
+                            'usb_disarm': 'требуются Arm',
+                            'used_boot': 'Повторный Arm', 'wrong_boot': 'STAT_BOOTCNT'}
+                if not fault or expected.get(fault, fault) not in str(exc):
+                    raise
+            else:
+                assert not fault, 'expected a rejection'
+            assert model.mode == 4 and not model.armed
+            if fault in ('bad_profile', 'prearm', 'used_boot', 'wrong_boot'):
+                assert not model.commands and not model.arm_requests
+            elif fault == 'arm_denied':
+                assert not model.commands and model.arm_requests == [True, False]
+            elif fault == 'usb_disarm':
+                assert model.arm_requests == [True]
+                assert model.holds == 1 and model.speed == 0.
+                assert len(model.commands) >= 6 and all(v == 0 for v in model.commands[6:])
+            else:
+                assert model.arm_requests == [True, False]
+                assert 1 <= len(model.commands) <= (32 if steady else 12) and model.commands[-1] == 0.
+                assert all(v > 0. for v in model.commands[:-1])
+                if not fault:
+                    assert len(model.commands) >= (27 if steady else 9)
+            print(f'{scenario}: commands={len(model.commands)}, Hold, Disarmed')
+            return
         action, _, fault = scenario.partition('_')
         if action in ('meter', 'short', 'forward'):
             expected = ('obstacle' if action != 'forward' else None) if fault == 'side' else fault or None
@@ -154,9 +382,7 @@ def main(scenario):
               f'final speed={model.speed:.5f} m/s')
         assert model.holds == 1 and model.mode == 4 and abs(model.speed) < 0.005
         assert model.commands[-1] == 0 and min(model.commands[:-1]) > 0
-        if scenario == 'no_progress':
-            assert 14 <= len(model.commands) <= 19
-        elif action == 'forward' and not expected:
+        if action == 'forward' and not expected:
             assert 9 <= len(model.commands) <= 12
         elif expected:
             assert len(model.commands) <= 11

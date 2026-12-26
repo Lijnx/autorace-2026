@@ -25,12 +25,12 @@ case "$mode" in
   check)
     exec docker exec -i autorace-preview robot-entrypoint python3 - "${2:-5}" < tools/robot/check.py
     ;;
-  probe|start|status|measure|stop|shutdown|test-forward|test-short|test-meter)
+  probe|start|status|measure|stop|shutdown|check-floor|test-forward|test-wheels|test-short|test-meter|test-resume|test-left|test-right|test-corner)
     exec bash tools/robot/bench.sh "$image" "$@"
     ;;
   preview|camera|offline) ;;
   *)
-    echo "Usage: bash tools/robot/robot.sh {fetch|build|offline|camera|preview|check|probe|start|status|measure|stop|shutdown|test-forward|test-short|test-meter}" >&2
+    echo "Usage: bash tools/robot/robot.sh {fetch|build|offline|camera|preview|check|probe|start|status|measure|stop|shutdown|check-floor|test-forward|test-wheels|test-short|test-meter|test-resume|test-left|test-right|test-corner}" >&2
     exit 2
     ;;
 esac
@@ -72,6 +72,10 @@ else
   args+=(lidar:=false)
 fi
 if [[ -f local/camera.local.yaml ]]; then
+  if [[ $mode != offline && -f local/focus.local.txt ]]; then
+    focus=$(bash tools/robot/focus.sh "$video")
+    flags+=(-e "ROBOCAR_CAMERA_FOCUS=$focus")
+  fi
   flags+=(-v "$repo/local/camera.local.yaml:/camera.yaml:ro")
   args+=(camera_info_url:=file:///camera.yaml)
 fi

@@ -93,6 +93,7 @@ docker run --rm --init --network none -v "$PWD/src:/ws/src:ro" -w /ws \
 ```bash
 # Gazebo Jetty: чистый старт на штатной трассе перед каждым сценарием.
 DISPLAY= bash tools/robot/sim/check.sh meter short obstacle stale_scan stale_camera stale_odom invalid_front_range
+DISPLAY= bash tools/robot/sim/check.sh resume left right corner
 ```
 
 Без списка запускается один `meter`. `DISPLAY=` выбирает программный рендеринг, на настроенной WSLg с GPU можно убрать этот префикс. [Скрипт](../tools/robot/sim/check.sh) собирает сообщения ArduPilot и пакеты курса из проверенных архивов в окружении симулятора. [Адаптер](../tools/robot/sim/gazebo.py) использует `/clock`, кадры, сканы и одометрию модели, общий алгоритм `StraightRun` и проверки датчиков.
@@ -108,14 +109,39 @@ bash tools/robot/robot.sh build
 docker run --rm --init --network none --pull never --shm-size 256m \
   -e ROS_DOMAIN_ID=23 -e 'FASTDDS_BUILTIN_TRANSPORTS=SHM?sockets_size=8MB' \
   -v "$PWD/tools/robot/sim:/tests:ro" "$ROBOT_IMAGE" bash -ec '
-    for s in forward forward_side forward_clearance forward_obstacle short_side short meter obstacle stale_scan stale_odom stale_camera no_progress abnormal_velocity; do
+    for s in floor_check floor_short floor_meter floor_delayed floor_drive_timeout floor_blocked floor_false_rest floor_bad_profile floor_wrong_boot floor_used_boot floor_prearm floor_obstacle floor_corner floor_stale_scan floor_stale_camera floor_stale_odom floor_abnormal_velocity floor_resume floor_left floor_right floor_route floor_turn_obstacle floor_resume_disarm floor_resume_obstacle floor_resume_drift floor_resume_denied wheels wheels_steady wheels_watchdog wheels_used_boot wheels_wrong_boot wheels_prearm wheels_bad_profile wheels_arm_denied wheels_usb_disarm wheels_stale_scan wheels_stale_odom wheels_abnormal_velocity resume forward forward_side forward_clearance forward_obstacle short_side short meter obstacle stale_scan stale_odom stale_camera abnormal_velocity; do
       python3 -u /tests/runtime_check.py "$s"
     done'
 ```
 
-Здесь работает цикл `Bench.forward` и настоящий `robocar_runtime` с часами Linux. [Имитатор](../tools/robot/sim/runtime_check.py) подаёт синтетические данные камеры, лидара и Pixhawk, включая уже разрешённую тягу в Guided. Путь берётся из интеграла команд. Проверяются последняя нулевая команда, переход в Hold и отсутствие возобновления. Этот тест не моделирует физику двигателя, PreArm и аппаратную Safety.
+Здесь работает настоящий `robocar_runtime` с часами Linux. [Имитатор](../tools/robot/sim/runtime_check.py) подаёт синтетические данные камеры, лидара и Pixhawk. В `wheels*` цикл `Bench.wrc_test` начинается с Hold/Disarmed. Имитируются ответы PreArm, Arm и переключение режимов, проверяется возврат в Hold/Disarmed. При использованном или неверном номере загрузки требуется отказ до Guided и Arm. В `resume` проверяются две серии с остановкой в Hold между ними: положительная команда в Hold отбрасывается, после подтверждения Guided требуется новый `enable` и свежая команда. Повторного Arm нет. Остальные сценарии `Bench.forward` начинают с разрешённой тяги в Guided. Путь берётся из интеграла команд. Проверяются последняя нулевая команда, переход в Hold и отсутствие самопроизвольного возобновления. Физика двигателя, регулятор WRC и аппаратная Safety не моделируются.
+
+`floor_*` выполняют `Bench.wrc_test` из Hold/Disarmed. В `floor_delayed` первые 17 команд не вызывают движения, затем модель должна доехать до метра. В `floor_drive_timeout` модель неподвижна при свежих данных: короткий тест должен подать ноль по общему тайм-ауту 4 с и вернуться в Hold/Disarmed.
+
+`floor_resume` и `floor_route` проверяют две и три серии команд за один Arm соответственно. Отдельно проверяются отмена продолжения после потери Arm, смещения, препятствия и отказа Guided. `floor_corner` — препятствие у заднего угла. В Gazebo `corner` — проезд буквой Г; `resume` проверяет паузу в середине метра. В Gazebo нет Pixhawk: во время поворота адаптер использует ориентацию и угловую скорость из `/imu`, поскольку одометрия DiffDrive оценивает курс по вращению колёс. На реальном роботе используются данные `/odom` от EKF Pixhawk. Для обзора C1 в симуляции поворотов добавлены три неподвижные панели за зоной манёвра. Итоговый угол измеряется отдельно по позам мира.
 
 `forward_side` и `short_side` воспроизводят боковое отражение в 52,45 см под углом −40°: на подставке ожидается завершение импульса, при проезде по полу — остановка `obstacle`. Точка прямо по курсу в 40 см позволяет завершить стендовый импульс (`forward_clearance`) и прерывает проезд по полу (`obstacle`). В `forward_obstacle` точка в 23 см попадает в габарит с запасом и прерывает импульс на подставке.
+
+### Таймер WRC
+
+[Проверка](../tools/robot/sim/wrc_timeout.py) компилирует методы `AP_WheelRateControl` и `AC_PID` из [ArduPilot fb773567](https://github.com/ArduPilot/ardupilot/tree/fb773567896014da007bca58358704d4a0d8516f/libraries) (GPL-3.0-or-later). Понадобится локальное дерево этой версии с `libraries/AC_PID/AC_PID.cpp` и `libraries/AP_WheelEncoder/AP_WheelRateControl.{cpp,h}`. Скрипт проверяет SHA-256 исходников. Запуск с `g++` и Python 3 в бортовом образе на ноутбуке:
+
+```bash
+docker run --network none --rm --pull never -v "$PWD/tools/robot/sim:/tests:ro" \
+  -v "$PWD/local/robot-sources/wrc-fb773567:/src:ro" "$ROBOT_IMAGE" \
+  python3 /tests/wrc_timeout.py /src
+```
+
+[Модель входов](../tools/robot/sim/wrc_timeout.cpp): неподвижные энкодеры, 50 Гц, 10 тактов задания 20 % от 12 рад/с, затем нулевое задание. Фильтры и ограничение скорости изменения P+D отключены. Выход через секунду после возобновления вычислений:
+
+| Пауза между вызовами | Общий таймер, слева / справа | Раздельные таймеры, слева / справа |
+|---|---|---|
+| 20 или 200 мс | 14,4 / 14,4 % | 14,4 / 14,4 % |
+| 220 мс или 268 с | 0 / 14,4 % | 0 / 0 % |
+
+Раздельные таймеры подставлены только в копию для сравнения. Эти проценты зависят от синтетического задания; по ним нельзя восстановить точный PWM или движение реального робота.
+
+Для проверки Hold без паузы между вызовами тест подаёт на оба регулятора задание 20 или 30 %, имитирует неподвижные колёса 0,2 с, вращение 0,10 м/с ещё 2 с и выбег после нуля. С I=30 и заданием 20 % через 1,5 с покоя остаётся выход 9,46 % на каждой стороне даже при раздельных таймерах. С I=0 остаток в обоих вариантах нулевой; при неподвижных колёсах на 0,2 с выход 31,2 % для задания 20 % и 46,8 % для 30 %. Внешний регулятор скорости, физика и реальные помехи энкодеров здесь не моделируются.
 
 ## Диагностика
 

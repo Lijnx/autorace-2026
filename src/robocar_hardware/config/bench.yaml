@@ -1,6 +1,8 @@
 # test-forward: wheels off the floor only. Speed cap applies to all tests.
 speed_m_s: 0.10
 duration_s: 1.0
+steady_duration_s: 3.0  # test-wheels --steady only
+steady_hold_s: 1.5
 scan_timeout_s: 0.35
 odom_timeout_s: 0.35
 laser_yaw_rad: 3.141592653589793
@@ -9,23 +11,49 @@ clearance_m: 0.60  # floor runs only: forward sector, measured from the lidar
 
 # Straight floor trials, measured in the initial base_footprint frame.
 meter:
+  rest_s: 3.0
+  rest_drift_m: 0.005
+  rest_yaw_rad: 0.01
   camera_timeout_s: 0.30
   approach_m: 0.12
   approach_speed_m_s: 0.05
   max_left_m: 0.05
   max_yaw_rad: 0.087  # about 5 degrees
-  max_speed_m_s: 0.12   # measured speed, independent of the command cap
+  max_speed_m_s: 0.15   # measured planar speed, independent of the command cap
+  odom_step_rate_m_s: 0.12  # position jump check: rate * dt + 5 mm
   max_side_speed_m_s: 0.04
   max_yaw_rate_rad_s: 0.30
   max_odom_error_m: 0.04  # position vs integral of forward velocity
   feedback_timeout_s: 0.35
-  progress_m: 0.01
-  stall_s: 1.5
+  # Overall deadlines include the time it takes the wheels to start.
   timeout_s: 15.0
   short_timeout_s: 4.0
+  segment_timeout_s: 9.0  # 0.30 and 0.50 m
   distance_tolerance_m: 0.03
 
-# Reference profile for this stand. Read back over DDS; never written.
+turn:
+  rate_rad_s: 0.30
+  lead_rad: 0.055  # allow for sensor lag and coast before 90 degrees
+  tolerance_rad: 0.105
+  max_rate_rad_s: 0.60
+  max_speed_m_s: 0.07
+  max_drift_m: 0.07
+  max_gyro_error_rad: 0.12
+  timeout_s: 9.0
+  sweep_radius_m: 0.30  # around the axle; includes rear corners and 5 cm margin
+  laser_x_m: -0.130
+
+# Verified on the physical robot, in addition to the WRC profile.
+floor_checks:
+  BRD_SAFETY_MASK: 0
+  AHRS_EKF_TYPE: 3
+  EK3_ENABLE: 1
+  EK3_SRC1_POSXY: 0
+  EK3_SRC1_VELXY: 7
+  EK3_SRC1_YAW: 0
+  COMPASS_USE: 0
+
+# Reference profile for this stand. ROS only reads AP parameters.
 profile:
   ARMING_REQUIRE: 1
   ARMING_SKIPCHK: 0  # Rover 4.7 replaces ARMING_CHECK with a skip mask
@@ -53,3 +81,37 @@ profile:
   WENC2_CPR: 3438
   WENC_RADIUS: 0.0425
   WENC2_RADIUS: 0.0425
+
+# The wheel controller uses encoders 0 and 1, respectively. Independent
+# settings for raised wheels, verified over both USB and DDS.
+wheel_checks:
+  WENC_PINA: 55
+  WENC_PINB: 54
+  WENC2_PINA: 52
+  WENC2_PINB: 53
+  SERVO7_FUNCTION: 0
+  WRC_RATE_MAX: 12.0
+  WRC_RATE_FF: 8.0
+  WRC2_RATE_FF: 8.0
+  WRC_RATE_D: 0.01
+  WRC2_RATE_D: 0.01
+
+# USB retune target; tested on boots 92–102.
+# With WRC, MOT_THR_MAX limits the request, not the final motor PWM.
+wheel_profile_i0: &i0
+  WRC_RATE_P: 5.0
+  WRC2_RATE_P: 5.0
+  WRC_RATE_I: 0.0
+  WRC2_RATE_I: 0.0
+  WRC_RATE_IMAX: 40.0
+  WRC2_RATE_IMAX: 40.0
+  CRUISE_THROTTLE: 30
+  WRC_ENABLE: 1
+
+# Expected DDS profile for the current experiment: Eugen2255/autorace-team,
+# evidence/2026-12-24-bench. Residual output in Hold on boot 90: always Disarm.
+wheel_profile:
+  <<: *i0
+  WRC_RATE_I: 30.0
+  WRC2_RATE_I: 30.0
+  CRUISE_THROTTLE: 20
