@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Камера · AutoRace</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; min-height: 100svh; display: grid; place-items: center;
+         background: #101216; color: #f5f6fa; font: 16px system-ui, sans-serif }
+  main { width: min(640px, 94vw) }
+  header, footer, button { display: flex; align-items: center; gap: 10px }
+  header, footer { justify-content: space-between }
+  h1 { font-size: 20px; margin: 0 }
+  span { color: #b6bcc7; font-variant-numeric: tabular-nums }
+  img { display: block; width: 100%; aspect-ratio: 4/3; margin: 16px 0;
+        background: #050608; border-radius: 10px }
+  button { border: 0; border-radius: 9px; background: #9af0c6; color: #0e2920;
+           font: inherit; font-weight: 600; padding: 13px 18px; cursor: pointer }
+  button:disabled { opacity: .5; cursor: default }
+  button:active { background: #62dca1 }
+  kbd { font: 12px system-ui; border: 1px solid #5bab89; padding: 2px 6px; border-radius: 4px }
+  output { display: block; margin-top: 8px; min-height: 1.5em; color: #ffba97 }
+  @media (max-width: 480px) { kbd { display: none } }
+</style>
+<main>
+  <header><h1>Камера</h1><span>640 × 480</span></header>
+  <img id="preview" alt="Подключение к камере…">
+  <footer>
+    <span>Сохранено: <b id="count">—</b></span>
+    <button id="shoot" disabled>Сделать фото <kbd>Пробел</kbd></button>
+  </footer>
+  <output id="error"></output>
+</main>
+<script>
+  const preview = document.querySelector('#preview');
+  const button = document.querySelector('#shoot');
+  const error = document.querySelector('#error');
+  const count = document.querySelector('#count');
+  let saving = false;
+  async function refresh() {
+    try {
+      const response = await fetch('/preview.jpg', {signal: AbortSignal.timeout(10000)});
+      if (!response.ok) throw Error();
+      const old = preview.src;
+      preview.src = URL.createObjectURL(await response.blob());
+      await preview.decode();
+      URL.revokeObjectURL(old);
+      if (!saving) {
+        count.textContent = response.headers.get('X-Count');
+        button.disabled = false;
+      }
+      if (error.textContent === 'Нет связи с камерой') error.textContent = '';
+      setTimeout(refresh, 15);
+    } catch {
+      button.disabled = true;
+      error.textContent = 'Нет связи с камерой';
+      setTimeout(refresh, 2000);
+    }
+  }
+  button.onclick = async () => {
+    saving = true;
+    button.disabled = true;
+    try {
+      const response = await fetch('/photo', {
+        method: 'POST', headers: {'X-Capture': '1'}, signal: AbortSignal.timeout(10000)
+      });
+      if (!response.ok) throw Error();
+      count.textContent = response.headers.get('X-Count');
+      error.textContent = '';
+    } catch {
+      error.textContent = 'Не удалось сохранить снимок';
+    } finally {
+      saving = false;
+    }
+  };
+  document.addEventListener('keydown', event => {
+    if (event.code === 'Space') {
+      event.preventDefault();
+      if (!event.repeat) button.click();
+    }
+  });
+  refresh();
+</script>
+</html>

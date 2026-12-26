@@ -1,6 +1,8 @@
 """Read-only, bounded subscriber for the isolated preview container."""
 import math
+import os
 from pathlib import Path
+import subprocess
 import sys
 import time
 
@@ -51,6 +53,13 @@ def main():
     }
     if not topics:
         ok &= last.get('status') == 'stale_camera'
+    if '/camera/image_raw' in topics and 'ROBOCAR_CAMERA_FOCUS' in os.environ:
+        expected = os.environ['ROBOCAR_CAMERA_FOCUS']
+        focus = subprocess.check_output(
+            ['v4l2-ctl', '-d', '/dev/video0', '-C', 'focus_automatic_continuous,focus_absolute'],
+            text=True, timeout=3).splitlines()
+        print('V4L2:', ', '.join(focus))
+        ok &= 'focus_automatic_continuous: 0' in focus and f'focus_absolute: {expected}' in focus
     for name, times in stamps.items():
         if len(times) < 2 or any(b <= a for a, b in zip(times, times[1:])):
             print(name, 'missing or timestamps not increasing')

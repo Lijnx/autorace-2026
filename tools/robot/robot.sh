@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# On-board diagnostics. Never forward the Pixhawk serial port or the host network.
+# Preview and the Pixhawk bench have separate containers, devices and ROS graphs.
 set -eo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$repo"
@@ -25,9 +25,12 @@ case "$mode" in
   check)
     exec docker exec -i autorace-preview robot-entrypoint python3 - "${2:-5}" < tools/robot/check.py
     ;;
+  probe|start|status|measure|stop|shutdown|check-floor|test-forward|test-wheels|test-short|test-meter|test-resume|test-left|test-right|test-corner)
+    exec bash tools/robot/bench.sh "$image" "$@"
+    ;;
   preview|camera|offline) ;;
   *)
-    echo "Usage: bash tools/robot/robot.sh {fetch|build|offline|camera|preview|check}" >&2
+    echo "Usage: bash tools/robot/robot.sh {fetch|build|offline|camera|preview|check|probe|start|status|measure|stop|shutdown|check-floor|test-forward|test-wheels|test-short|test-meter|test-resume|test-left|test-right|test-corner}" >&2
     exit 2
     ;;
 esac
@@ -52,6 +55,10 @@ device() {
 if [[ $mode == offline ]]; then
   args+=(camera:=false)
 else
+  if docker container inspect autorace-bench >/dev/null 2>&1; then
+    echo 'Завершите стенд autorace-bench перед запуском просмотра.' >&2
+    exit 1
+  fi
   video=${VIDEO_DEVICE:-/dev/video0}
   device "$video" /dev/video0
   # V4L2 video capture devices have major 81 (hex 51).
@@ -65,6 +72,10 @@ else
   args+=(lidar:=false)
 fi
 if [[ -f local/camera.local.yaml ]]; then
+  if [[ $mode != offline && -f local/focus.local.txt ]]; then
+    focus=$(bash tools/robot/focus.sh "$video")
+    flags+=(-e "ROBOCAR_CAMERA_FOCUS=$focus")
+  fi
   flags+=(-v "$repo/local/camera.local.yaml:/camera.yaml:ro")
   args+=(camera_info_url:=file:///camera.yaml)
 fi
