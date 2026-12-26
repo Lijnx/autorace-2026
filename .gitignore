@@ -1,6 +1,5 @@
 # ROS 2 / colcon
 .docker/
-models/
 build/
 install/
 log/
