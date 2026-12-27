@@ -49,8 +49,9 @@ class LaneDetector:
                 or min(self.cols) < 0 or max(self.cols) >= cols):
             raise ValueError('lookahead arc must fit inside roi_m')
 
-    def _boundary(self, hsv, color, finish=False):
-        mask = cv2.inRange(hsv, tuple(self.p[color + '_low']), tuple(self.p[color + '_high']))
+    def _boundary(self, hsv, color, finish=False, least=0):
+        hue, saturation, value = self.p[color + '_low']
+        mask = cv2.inRange(hsv, (hue, saturation, max(value, least)), tuple(self.p[color + '_high']))
         # Remove transverse braking stripes and speed bumps before fitting the
         # longitudinal tapes. A tape is only 30 mm wide in the ground plane.
         wide = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((1, 27), np.uint8))
@@ -75,8 +76,10 @@ class LaneDetector:
     def detect(self, bgr, *, finish=False):
         road = cv2.remap(bgr, self.map, None, cv2.INTER_NEAREST)
         hsv = cv2.cvtColor(road, cv2.COLOR_BGR2HSV)
-        yellow = self._boundary(hsv, 'yellow')
-        white = self._boundary(hsv, 'white', finish)
+        share = self.p.get('tape_brightness_share', 0.)
+        least = int(share * np.percentile(hsv[::2, ::4, 2], 95)) if share else 0
+        yellow = self._boundary(hsv, 'yellow', least=least)
+        white = self._boundary(hsv, 'white', finish, least)
         result = Observation(yellow, white, road, None, None)
         if not (yellow.any() or white.any()):
             return result

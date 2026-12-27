@@ -1,4 +1,4 @@
-FROM autorace-robot:track
+FROM autorace-robot:lap
 USER root
 COPY local/rknn_api.h /tmp/rknn_api.h
 COPY local/librknnrt.so /usr/local/lib/librknnrt.so

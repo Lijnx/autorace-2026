@@ -38,6 +38,9 @@ def setup(context):
                                      'config', 'race.yaml'))
         clock = {'use_sim_time': arg('use_sim_time') == 'true'}
         profile = 'simulation' if clock['use_sim_time'] else 'robot'
+        if profile == 'robot':
+            profiles.append(os.path.join(get_package_share_directory('robocar_lane'),
+                                         'config', 'race_robot.yaml'))
         detector = os.path.join(get_package_share_directory('object_detection'),
                                 'config', f'detector_{profile}.yaml')
         actions.extend([
@@ -48,7 +51,7 @@ def setup(context):
         ])
     actions.append(Node(
         package='robocar_lane', executable='lane_follower', output='screen',
-        parameters=[*profiles, arg('params_file'), {
+        parameters=[arg('params_file'), *profiles, {
             'race': race,
             'use_sim_time': ParameterValue(LaunchConfiguration('use_sim_time'), value_type=bool),
             'drive': ParameterValue(LaunchConfiguration('drive'), value_type=bool),

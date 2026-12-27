@@ -31,8 +31,14 @@ RUN source /opt/ros/lyrical/setup.bash && source /opt/ardu_ws/install/local_setu
       [[ "$RUN_TESTS" == false ]] && python3 -c 'from robocar_hardware.track import perception; from mission_handlers.mission.mission_manager import MissionManager'; \
     fi
 COPY models/best.rknn models/best.rknn
+# Lap overlay only. Match the linear cap from Eugen2255/autorace-team's fast lap.
+# Fail on an unknown upstream release. Preserve reverse, yaw, ramps and watchdog.
+RUN core=$(find /opt/ardu_ws/install/robocar_runtime -name core.py -print) && \
+    test "$(grep -Fc 'max(-0.1, min(0.1, v))' "$core")" = 1 && \
+    sed -i 's/max(-0\.1, min(0\.1, v))/max(-0.1, min(0.3, v))/' "$core"
 COPY --chmod=755 tools/docker/robot-entrypoint.sh /usr/local/bin/robot-entrypoint
 # A private upload (umask 077) must still be readable by the runtime user.
 RUN chmod -R a+rX /ws/src /ws/models
 USER 1000:1000
 RUN robot-entrypoint python3 -c 'from robocar_hardware.track import perception; from pathlib import Path; Path("src/robocar_lane/config/race.yaml").read_text()'
+RUN robot-entrypoint python3 -c 'from robocar_runtime.core import ControlGuard; g=ControlGuard(); g.enable(True); assert g.receive((.4,0,0,0,0,0),1,1,1,"base_link"); assert [g.step(True,1,1,.1) for i in range(16)][-1] == (.3,0.) and g.step(True,1,2,.1)==(0.,0.)'

@@ -1,0 +1,11 @@
+lane_follower:
+  ros__parameters:
+    # Eugen2255/autorace-team 97c1b6d, robocar_real.yaml. Intrinsics and
+    # extrinsics still come from our CameraInfo and local/lane.local.yaml.
+    start_behind_m: 0.23
+    yellow_low: [10, 58, 60]
+    yellow_high: [30, 255, 255]
+    white_low: [0, 0, 60]
+    white_high: [179, 50, 255]
+    tape_brightness_share: 0.70
+    single_tape_timeout_s: 30.0

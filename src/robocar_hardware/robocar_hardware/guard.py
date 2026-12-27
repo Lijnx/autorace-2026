@@ -74,13 +74,13 @@ def turn_clearance(scan, cfg):
     return ''
 
 
-def sensor_error(now_ns, scan, odom, p, *, on_stand=False, wheels_free=False):
+def sensor_error(now_ns, scan, odom, p, *, on_stand=False, wheels_free=False, lap=False):
     if scan is None or not 0 <= age(now_ns, scan) <= p['scan_timeout_s']:
         return 'stale_scan'
     if scan.header.frame_id != 'laser_frame':
         return 'invalid_scan_frame'
     # Only the dedicated raised-wheel pulse has no path to check.
-    if not (on_stand and wheels_free):
+    if not lap and not (on_stand and wheels_free):
         distance = front_range(scan, p['laser_yaw_rad'], p['front_half_angle_rad'])
         if distance is None or not math.isfinite(distance):
             return 'invalid_front_range'

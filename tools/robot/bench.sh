@@ -56,6 +56,9 @@ if [[ $mode == probe || $mode == start ]]; then
 
   uart /dev/ttyS0 4:40
   uart /dev/ttyS3 4:43
+  if [[ $image == autorace-robot:lap && ! -d local/wrc-attempts ]]; then
+    fail 'Для гонки подключите общий каталог local/wrc-attempts действующего стенда.'
+  fi
   mkdir -p -m 700 local/wrc-attempts
   flags+=(--mount "type=bind,src=$PWD/local/wrc-attempts,dst=/wrc-attempts")
   args=(ap_estimator_verified:="$verified" camera:="$camera")
@@ -117,6 +120,11 @@ if [[ $mode == check-floor ]]; then
 fi
 if [[ $mode == test-* ]]; then
   [[ -t 0 && -t 1 ]] || fail 'Проверка колёс требует терминала оператора.'
+  if [[ $mode == test-track || $mode == test-start ]]; then
+    [[ $image == autorace-robot:lap &&
+       $(docker inspect -f '{{.Image}}' "$id") == "$(docker image inspect -f '{{.Id}}' "$image")" ]] ||
+      fail 'Проверьте ROBOT_IMAGE и перезапустите стенд с актуальным образом autorace-robot:lap.'
+  fi
   opts=(-it)
   if [[ $mode == test-track && ${ROBOCAR_C1_FILTER:-} == isolated ]]; then
     opts+=(-e ROBOCAR_C1_FILTER=isolated)

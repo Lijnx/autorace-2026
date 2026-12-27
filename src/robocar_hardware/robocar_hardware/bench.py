@@ -77,6 +77,7 @@ class Bench(Node):
         self.rest = None
         self.rest_error = None
         self.turning = 0
+        self.track = None
         self.pause_mode = None
         if camera:
             self.create_subscription(Image, '/camera/image_raw',
@@ -147,6 +148,8 @@ class Bench(Node):
 
     def read_profile(self, extra=False, require_wrc=False, floor=False):
         profile = self.cfg['profile'].copy()
+        if self.track is not None:
+            profile.update(self.cfg['track_profile'])
         keys = ['DDS_DOMAIN_ID', *profile]
         if extra:
             keys.extend(['DDS_ENABLE', 'SERIAL1_PROTOCOL', 'SERIAL1_BAUD', 'BRD_SER1_RTSCTS',
@@ -166,6 +169,9 @@ class Bench(Node):
                         print(f'{name}: {values[name]}')
 
         read(keys)
+        if extra and values.get('MOT_THR_MAX') == self.cfg['track_profile']['MOT_THR_MAX']:
+            profile.update(self.cfg['track_profile'])
+            print('Профиль трассы. Перед стендовыми тестами верните MOT_THR_MAX=40.')
         if require_wrc or floor or (extra and values.get('WRC_ENABLE') == 1):
             profile.update(self.cfg['wheel_checks'])
             profile.update(self.cfg['wheel_profile'])
@@ -198,7 +204,7 @@ class Bench(Node):
             r, a = closest
             info = ('ближе минимальной дальности' if r == -math.inf else
                     f'{r*100:.1f} см от лидара, {math.degrees(a):+.1f}° (влево плюс)')
-        print(f'Сектор ±{math.degrees(half):.1f}°, порог {self.cfg["clearance_m"]*100:.0f} см: {info}')
+        print(f'Сектор ±{math.degrees(half):.1f}°: {info} (порог 60 см только для стенда)')
 
     def status(self, params):
         self.wait(3.0)
@@ -276,7 +282,8 @@ class Bench(Node):
             raise RuntimeError('Нет свежих /ap/status и /ap/time')
         error = rover_error(status) or sensor_error(self.now(), self.last.get('/scan'),
                                                    self.last.get('/odom'), self.cfg,
-                                                   on_stand=self.on_stand, wheels_free=self.wheels_free)
+                                                   on_stand=self.on_stand, wheels_free=self.wheels_free,
+                                                   lap=self.track is not None)
         if error:
             raise RuntimeError(error)
         if self.wheels_free:
@@ -316,7 +323,8 @@ class Bench(Node):
             raise RuntimeError(self.rest_error)
         if '/ap/cmd_vel' in self.last:
             raise RuntimeError('До старта получены команды')
-        error = sensor_error(self.now(), self.last.get('/scan'), self.last.get('/odom'), self.cfg)
+        error = sensor_error(self.now(), self.last.get('/scan'), self.last.get('/odom'), self.cfg,
+                             lap=self.track is not None)
         if error:
             if error == 'obstacle':
                 self.report_sector(self.last['/scan'])
@@ -331,9 +339,9 @@ class Bench(Node):
 
     def resume(self, publisher, select_mode, *, ready=None, timeout=None):
         """Only after a completed leg and a confirmed zero, never after a fault."""
-        self.rest = RestCheck(self.cfg)
+        self.rest = RestCheck(self.cfg, resume_lap=self.track is not None)
         self.pause_mode = (4,)
-        print(f'Проверка неподвижности в Hold/Armed: {self.rest.duration:.1f} с.', flush=True)
+        print(f'Проверка неподвижности в Hold/Armed: {self.rest.duration:.2f} с.', flush=True)
         deadline = time.monotonic() + (timeout or self.rest.duration + 1.)
         while True:
             self.floor_at_rest()
@@ -343,7 +351,8 @@ class Bench(Node):
                 raise RuntimeError('hold_lost')
             self.floor_graph()
             self.check_graph(publisher)
-            if self.rest.ready() and (ready is None or ready()):
+            if (self.rest.ready() and (ready is None or ready())
+                    and (self.track is None or self.track.clear(self))):
                 break
             if time.monotonic() >= deadline:
                 raise RuntimeError('hold_timeout')
@@ -368,6 +377,10 @@ class Bench(Node):
         if (track is not None) != (action in ('test-start', 'test-track')):
             raise ValueError('Для заезда нужен аппаратный контроллер трассы')
         floor = action in (*TARGETS, *TRIALS, 'check-floor') or track is not None
+        self.track = track
+        if track is not None:
+            self.cfg['scan_timeout_s'] = .40
+            self.cfg['meter']['camera_timeout_s'] = .40
         if (not floor and action != 'test-wheels') or (floor and (steady or watchdog)):
             raise ValueError('Недопустимый сценарий WRC')
         runs = legs(self.cfg, action) if action in (*TARGETS, *TRIALS) else []
@@ -430,6 +443,8 @@ class Bench(Node):
         prearm = self.create_client(Trigger, '/ap/prearm_check')
         if track is not None:
             track.wait_green(self, lambda: before_arm(4))
+            if not track.clear(self):
+                raise RuntimeError('start_blocked')
         reserve_wheel_test(directory, expected_boot, params.get('STAT_BOOTCNT'))
         before_arm(4)
         attempted = confirmed = False
@@ -441,6 +456,8 @@ class Bench(Node):
             before_arm(15)
             if track is not None:
                 track.confirm_green(self)
+                if not track.clear(self):
+                    raise RuntimeError('start_blocked')
             attempted = True
             if not self.request(arm, ArmMotors.Request(arm=True)).result:
                 raise RuntimeError('Arm отклонён')
@@ -514,7 +531,7 @@ class Bench(Node):
         error = camera_error(self.now(), self.last.get('/camera/image_raw'), self.cfg)
         if error:
             raise RuntimeError(error)
-        if footprint_blocked(self.last['/scan'], self.cfg['laser_yaw_rad']):
+        if self.track is None and footprint_blocked(self.last['/scan'], self.cfg['laser_yaw_rad']):
             raise RuntimeError('obstacle_near_body')
         if self.turning:
             error = turn_clearance(self.last['/scan'], self.cfg)
@@ -738,7 +755,8 @@ def main():
                 token += f' {args.boot}'
             if args.action in track_actions:
                 route = 'до зоны торможения' if args.action == 'test-start' else 'полный круг без парковки'
-                prompt = (f'ПРОЕЗД ПО ПОЛУ: {route}. Arm по зелёному, Hold, Disarm автоматически. '
+                prompt = (f'ПРОЕЗД ПО ПОЛУ: {route}. До 0,30 м/с. Arm по зелёному, Hold, Disarm автоматически. '
+                          'После краткого сбоя датчика движение может возобновиться автоматически. '
                           'Согласованы трасса и загрузка, USB снят, оператор у выключателя.')
                 token += f' {args.boot}'
             if args.action != 'check-floor' and (

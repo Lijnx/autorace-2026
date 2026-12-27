@@ -1,14 +1,18 @@
 """Single race supervisor. All times are ROS seconds, all distances in metres."""
 import math
 
+import cv2
 import numpy as np
 
-from motion_control.kinematics import ramp_value
 from lidar_perception.roadworks import absolute, block_pair, blocked, refine, relative, scan_points, slalom
 from ..barrier.barrier_handler import barrier_state
 from ..finish.finish_handler import finish_distance
 from ..traffic_light.traffic_light_handler import light_state
 from ..stop_line.stop_line_handler import line_distance
+
+
+RECOVERABLE = {'invalid_scan', 'stale_scan', 'stale_camera', 'stale_detector', 'stale_odom',
+               'invalid_frame'}
 
 
 class MissionManager:
@@ -31,6 +35,17 @@ class MissionManager:
         self.can_release = False
         self.recovery_scans = 0
         self.green_after = -math.inf
+        self.green_since = self.red_since = None
+        self.red_confirmed = not p.get('require_red', False)
+        self.nominal_stop = p['brake_m'] + p['start_behind_m']
+        self.brake_target = self.nominal_stop
+        self.braking = False
+        self.zone = []
+        self.ramp_speed = 0.
+        self.pause_reason = None
+        self.resume_sensors = not p.get('require_red', False)
+        self.pause_since = None
+        self.braked_at = None
 
     def detections(self, stamp, labels):
         if self.detector_stamp is not None:
@@ -38,13 +53,26 @@ class MissionManager:
             if gap <= 0:
                 return
             if gap > self.p['detector_timeout']:
+                self.red_since = self.green_since = None
                 self.green = self.seen_open = self.seen_closed = 0
                 self.stop('stale_detector')
         self.detector_stamp = stamp
         self.light, self.barrier = light_state(labels), barrier_state(labels)
         if self.phase == 'wait_green':
-            self.green = (self.green+1 if self.light == 'green' and not self.recovery_scans
-                          and stamp > self.green_after else 0)
+            if self.light == 'red':
+                if self.red_since is None:
+                    self.red_since = stamp
+                if stamp-self.red_since >= self.p['red_min_s']:
+                    self.red_confirmed = True
+            else:
+                self.red_since = None
+            if (self.red_confirmed and self.light == 'green' and not self.recovery_scans
+                    and stamp > self.green_after):
+                if not self.green:
+                    self.green_since = stamp
+                self.green += 1
+            else:
+                self.green = 0
         if self.phase in ('to_gate', 'gate_wait'):
             self.seen_closed = self.seen_closed+1 if self.barrier == 'closed' else 0
             if self.phase == 'gate_wait' and stamp > self.gate_time:
@@ -54,6 +82,10 @@ class MissionManager:
         if self.phase == 'gate_cross' and self.barrier == 'closed':
             self.stop('gate_closed')
 
+    def green_confirmed(self):
+        return (self.green >= self.p['green_frames'] and self.green_since is not None
+                and self.detector_stamp-self.green_since >= self.p['green_min_s']-1e-8)
+
     def change(self, phase):
         self.phase = phase
         self.entered = self.travel
@@ -61,12 +93,22 @@ class MissionManager:
         self.hold_pose = None
 
     def stop(self, reason):
+        if self.fault:
+            return 0., 0., self.fault
+        if reason in RECOVERABLE and self.phase != 'done':
+            self.green = self.seen_open = self.pair_count = 0
+            self.zone.clear()
+            self.recovery_scans = 3
+            self.ramp_speed = 0.
+            self.can_release = False
+            if self.start is None:
+                return 0., 0., reason
+            if self.phase in ('brake_hold', 'gate_wait'):
+                return 0., 0., self.phase
+            self.pause_reason = reason
+            return 0., 0., 'sensor_pause'
         if self.start is not None:
             self.fault = self.fault or reason
-        elif reason == 'invalid_scan':
-            self.green = 0
-            self.can_release = False
-            self.recovery_scans = 3
         return 0., 0., self.fault or reason
 
     def odom(self, stamp, pose, velocity, spin):
@@ -80,10 +122,16 @@ class MissionManager:
                 return
             dx, dy, yaw = relative(pose, self.pose)
             if self.start is not None:
-                if (dt > self.p['odom_timeout'] or math.hypot(dx, dy) > .015+.17*dt
-                        or abs(yaw) > .04+.5*dt or abs(velocity) > .15 or abs(spin) > .55):
+                if dt > self.p['odom_timeout']:
+                    self.stationary = None
+                    self.stop('stale_odom')
+                span = min(dt, self.p['odom_timeout'])
+                if (math.hypot(dx, dy) > .015+.45*span
+                        or abs(yaw) > .04+1.2*span or abs(velocity) > .45 or abs(spin) > 1.2):
                     self.stop('odom_jump')
                 self.travel += math.hypot(dx, dy)
+                if self.travel > self.p['max_travel_m']:
+                    self.stop('distance_limit')
         self.odom_stamp, self.pose, self.velocity, self.spin = stamp, pose, velocity, spin
         if abs(velocity) > .005 or abs(spin) > .025:
             self.stationary = None
@@ -105,9 +153,11 @@ class MissionManager:
         if self.points is None or self.pose is None:
             self.stop('invalid_scan')
             return
-        if self.phase == 'wait_green' and self.recovery_scans:
+        if self.recovery_scans:
             self.recovery_scans -= 1
             self.green_after = stamp
+        if self.pause_reason:
+            return
         if self.phase == 'roadworks':
             self.pair = refine(self.points, self.pose, self.pair, self.side, self.p)
         if self.phase == 'track' and self.travel >= self.p['roadworks_after_m']:
@@ -132,6 +182,27 @@ class MissionManager:
             self.green = 0
         self.image_stamp = stamp
         self.frame_ok = bool(np.ptp(lane.road) > 40 and np.std(bgr) > 8)
+        if self.phase == 'accelerate' and self.frame_ok and not self.braking:
+            # Brown patch in the metric road projection. Use the same colour,
+            # consistency and edge thresholds as the real start_brake profile.
+            road = lane.road
+            mid = int(detector.origin[0])
+            strip = road[:, mid-25:mid+25]
+            hsv = cv2.cvtColor(strip, cv2.COLOR_BGR2HSV)
+            rows = np.flatnonzero((cv2.inRange(hsv, (8, 50, 55), (30, 255, 255)) > 0)
+                                  .mean(axis=1) >= .64)
+            if len(rows) >= 5 and rows[-1] < len(road)-2:
+                depth = (detector.origin[1]-rows[-1])/detector.SCALE
+                estimate = self.travel + depth + self.p['stop_inside_m']
+                if .18 <= depth <= .70 and abs(estimate-self.nominal_stop) <= .35:
+                    self.zone = [*self.zone[-2:], estimate]
+                    if len(self.zone) == 3 and np.ptp(self.zone) <= .045 and depth <= .38:
+                        self.brake_target = float(np.median(self.zone))
+                        self.braking = True
+                else:
+                    self.zone.clear()
+            else:
+                self.zone.clear()
         if self.phase == 'to_gate' and self.travel-self.entered > self.p['gate_after_m']:
             distance = line_distance(lane.road, detector.origin, detector.SCALE)
             if distance is not None and .18 < distance < .70 and self.line_count < 3:
@@ -157,39 +228,66 @@ class MissionManager:
         if self.fault or self.phase == 'done':
             return 0., 0., self.fault or 'done'
         p = self.p
+        if self.start is not None:
+            if now-self.start >= p['max_duration_s']:
+                return self.stop('race_timeout')
+            if self.last_tick is not None and not 0 <= now-self.last_tick <= .25:
+                return self.stop('timer_gap')
+            if self.pause_since is not None and now-self.pause_since >= p['no_progress_s']:
+                return self.stop('sensor_timeout')
+            if self.phase == 'gate_wait' and now-self.gate_time >= p['gate_timeout']:
+                return self.stop('gate_timeout')
+        dt = now-self.last_tick if self.last_tick is not None else 0.
+        self.last_tick = now if self.start is not None else None
         for name, stamp in (('camera', self.image_stamp), ('scan', self.scan_stamp),
                             ('odom', self.odom_stamp), ('detector', self.detector_stamp)):
             # Gazebo streams /clock and sensors independently. Bound the skew
             # to one control tick; wall-clock profiles have no such allowance.
-            if stamp is None or not -p.get('clock_skew', 0.) <= now-stamp <= p[name+'_timeout']:
-                return self.stop('stale_'+name)
-        if self.points is None or distance is None or math.isnan(distance):
-            return self.stop('invalid_scan')
+            if stamp is not None and now-stamp < -p.get('clock_skew', 0.):
+                return self.stop('future_'+name)
+            if stamp is None or now-stamp > p[name+'_timeout']:
+                return self.pause(now, 'stale_'+name)
+        if self.points is None:
+            return self.pause(now, 'invalid_scan')
         if not self.frame_ok:
-            return self.stop('invalid_frame')
+            return self.pause(now, 'invalid_frame')
+        if self.pause_reason:
+            if self.pause_since is None:
+                self.pause_since = now
+            if self.phase == 'roadworks':
+                v, w = slalom(self.pose, self.pair, self.side, p)
+            elif error is not None and math.isfinite(error) and yaw_rate is not None:
+                v, w = .10, yaw_rate
+            else:
+                return 0., 0., 'sensor_pause'
+            self.can_release = (not self.recovery_scans and self.held(.25) and math.isfinite(v+w)
+                                and not blocked(self.points, v, w, 0., lap=True,
+                                                slalom=self.phase == 'roadworks'))
+            if not self.can_release or not self.resume_sensors:
+                return 0., 0., 'sensor_pause'
+            self.pause_reason = None
+            self.pause_since = None
+            dt = .025
         if self.phase == 'wait_green':
             if self.ready is None:
                 self.ready = now
             if now-self.ready > p['traffic_timeout']:
                 self.fault = 'traffic_timeout'
                 return self.stop(self.fault)
-            self.can_release = (not self.recovery_scans and self.green >= p['green_frames'] and self.held(.25)
+            self.can_release = (not self.recovery_scans and self.green_confirmed() and self.held(.25)
                                 and error is not None and math.isfinite(error)
-                                and distance >= p['stop_range'])
+                                and not blocked(self.points, p['straight_speed'], 0., 0., lap=True))
             if not self.can_release or not self.release:
                 return 0., 0., 'wait_green'
             self.start = now
+            self.last_tick = now
             self.change('accelerate')
-        if now-self.start >= p['max_duration_s']:
-            return self.stop('race_timeout')
-        if self.last_tick is not None and not 0 <= now-self.last_tick <= .25:
-            return self.stop('timer_gap')
-        dt = now-self.last_tick if self.last_tick is not None else 0.
-        self.last_tick = now
-        if self.phase == 'accelerate' and self.travel >= p['brake_m']:
+        if self.phase == 'accelerate' and self.travel >= self.brake_target-p['stop_tolerance_m']:
             self.change('brake_hold')
+            self.braked_at = now
         if self.phase == 'brake_hold':
-            self.can_release = self.held(p['brake_hold_s'])
+            self.can_release = (not self.recovery_scans and self.held(1.)
+                                and now-self.braked_at >= p['brake_hold_s'])
             if self.can_release and self.release:
                 self.change('track')
         if self.phase == 'roadworks':
@@ -207,9 +305,7 @@ class MissionManager:
                 self.closed_at_stop = self.seen_closed >= 3
                 self.seen_open = 0
         if self.phase == 'gate_wait':
-            if now-self.gate_time >= p['gate_timeout']:
-                return self.stop('gate_timeout')
-            self.can_release = (self.held(p['gate_wait_s']) and self.closed_at_stop
+            self.can_release = (not self.recovery_scans and self.held(p['gate_wait_s']) and self.closed_at_stop
                                 and self.seen_open >= p['gate_frames'])
             if self.can_release and self.release:
                 self.change('gate_cross')
@@ -226,18 +322,33 @@ class MissionManager:
         else:
             if error is None or yaw_rate is None or not math.isfinite(error):
                 return self.stop('lost_lane')
-            if distance < p['stop_range']:
-                return self.stop('obstacle')
-            v, w = p['speed'], yaw_rate
+            # Steering was calibrated at 0.10 m/s. Preserve curvature when
+            # increasing cruise speed and slow down on tight bends.
+            curvature = yaw_rate/.10
+            limit = p['speed']
             if self.phase == 'accelerate':
-                v = ramp_value(0., v, .25*(now-self.start+dt))
-                if p['brake_m']-self.travel < .09:
-                    v = min(v, .06)
-        if not math.isfinite(v+w) or abs(v) > .100001 or abs(w) > .300001:
+                stopping = math.sqrt(2*p['braking']*(self.brake_target-self.travel))
+                self.braking |= stopping < p['straight_speed']
+                self.ramp_speed = min(p['straight_speed'], self.ramp_speed+p['acceleration']*dt,
+                                      stopping)
+                limit = self.ramp_speed
+            elif self.phase == 'track' and self.travel >= p['roadworks_after_m']:
+                limit = p['roadworks_speed']
+            elif self.phase == 'to_gate' and self.travel-self.entered >= p['gate_after_m']:
+                limit = p['gate_approach_speed']
+            v = min(limit, p['max_yaw_rate']/max(.01, abs(curvature)))
+            w = curvature*v
+        if not math.isfinite(v+w) or not 0 <= v <= .300001 or abs(w) > .300001:
             return self.stop('invalid_command')
-        if blocked(self.points, v, w, p['margin_m']):
+        if blocked(self.points, v, w, 0., lap=True, slalom=self.phase == 'roadworks'):
             return self.stop('footprint')
         return v, w, self.phase
+
+    def pause(self, now, reason):
+        result = self.stop(reason)
+        if self.pause_reason and self.pause_since is None:
+            self.pause_since = now
+        return result
 
     def held(self, duration):
         return self.stationary is not None and self.odom_stamp-self.stationary >= duration

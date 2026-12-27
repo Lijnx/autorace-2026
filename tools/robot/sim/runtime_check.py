@@ -64,8 +64,12 @@ class Model(Node):
         self.frame.data = bytes(self.frame.step * self.frame.height)
         if scenario.startswith('floor_track'):
             import cv2
+            self.profile.update(cfg['track_profile'])
+            self.green_at = time.monotonic() + 6.
+            red = cv2.imread('/ws/src/images/traffic_light_red.png')
+            self.red = cv2.resize(red, (640, 480), interpolation=cv2.INTER_AREA).tobytes()
             image = cv2.imread('/ws/src/images/traffic_light_green.png')
-            self.frame.data = cv2.resize(image, (640, 480), interpolation=cv2.INTER_AREA).tobytes()
+            self.green = cv2.resize(image, (640, 480), interpolation=cv2.INTER_AREA).tobytes()
             self.calibration = CameraInfo(width=640, height=480,
                                           k=[203.86246, 0., 320., 0., 203.86248, 240., 0., 0., 1.])
             self.camera_info = self.create_publisher(CameraInfo, '/camera/camera_info', sensor)
@@ -129,7 +133,8 @@ class Model(Node):
         return response
 
     def command(self, msg):
-        assert 0 <= msg.twist.linear.x <= 0.10 and abs(msg.twist.angular.z) <= .30
+        cap = .30 if self.scenario.startswith('floor_track') else .10
+        assert 0 <= msg.twist.linear.x <= cap and abs(msg.twist.angular.z) <= .30
         if not self.scenario.startswith('floor_track'):
             assert not (msg.twist.angular.z and msg.twist.linear.x)
         self.integrate()
@@ -166,8 +171,9 @@ class Model(Node):
             self.scan.ranges[0] = .45
         if self.fault('floor_turn_obstacle'):
             self.scan.ranges[360] = .15  # behind lidar, in the swept disk
-        if not any(self.fault(k) for k in ('stale_scan', 'wheels_stale_scan', 'floor_stale_scan',
-                                           'floor_track_scan')):
+        drop_scan = self.fault('floor_track_recover_scan') and not self.holds
+        if not drop_scan and not any(self.fault(k) for k in (
+                'stale_scan', 'wheels_stale_scan', 'floor_stale_scan', 'floor_track_scan')):
             self.scan.header.stamp = self.now()
             if self.wheels:
                 self.scan.ranges[0] = 0.12
@@ -183,6 +189,8 @@ class Model(Node):
                 self.scan.ranges[270] = .17
             if self.scenario == 'floor_track_c1':
                 self.scan.ranges[589] = self.scan.ranges[590] = .00475
+            if self.scenario == 'floor_track_recover':
+                self.scan.ranges[589] = .00475 if len(self.commands) >= 12 and not self.holds else 2.
             if self.fault('floor_track_obstacle') or self.fault('floor_track_c1'):
                 self.scan.ranges[0] = .24
             self.lidar.publish(self.scan)
@@ -208,16 +216,17 @@ class Model(Node):
         if self.scenario == 'floor_false_rest' or self.fault('floor_abnormal_velocity'):
             t.twist.linear.x = -24.52469  # boot 98, 26 Dec
         if self.fault('floor_track_overspeed'):
-            t.twist.linear.x = .151
+            t.twist.linear.x = .451
         self.pose.publish(p)
         self.twist.publish(t)
 
     def camera(self):
-        if self.fault('floor_track_camera'):
+        if self.fault('floor_track_camera') or (self.fault('floor_track_recover_camera') and not self.holds):
             return
         if not self.fault('stale_camera') and not self.fault('floor_stale_camera'):
             self.frame.header.stamp = self.now()
             if hasattr(self, 'calibration'):
+                self.frame.data = self.red if time.monotonic() < self.green_at else self.green
                 self.calibration.header = self.frame.header
                 self.camera_info.publish(self.calibration)
             self.image.publish(self.frame)
@@ -271,7 +280,7 @@ def check_floor(bench, model):
             def decision(self, bench):
                 phases = ['wait_green', 'brake_hold', 'gate_wait', 'done']
                 now = bench.now()*1e-9
-                if self.allowed == phases[self.index]:
+                if self.allowed == phases[self.index] or self.started is not None:
                     if self.started is None:
                         self.started = now
                     if now-self.started < .9:
@@ -291,33 +300,48 @@ def check_floor(bench, model):
     if case.startswith('track'):
         from robocar_hardware.track import perception
         faults = {
-            'track_camera': ('stale_camera', 'invalid_track_sensors'),
-            'track_scan': ('stale_scan', 'invalid_track_sensors'),
-            'track_odom': ('stale_odom', 'invalid_track_sensors'),
-            'track_obstacle': ('obstacle', 'track_footprint'),
-            'track_c1': ('obstacle', 'track_footprint'),
+            'track_camera': ('no_progress', 'sensor_timeout'),
+            'track_scan': ('no_progress', 'sensor_timeout'),
+            'track_odom': ('stale_odom', 'stop_unconfirmed', 'guided_lost'),
+            'track_obstacle': ('footprint', 'track_footprint'),
+            'track_c1': ('footprint', 'track_footprint'),
             'track_overspeed': ('abnormal_velocity', 'odom_jump'),
             'track_stalled': ('no_progress',),
         }
-        with TemporaryDirectory() as directory, perception(
-                bench, Path('/ws/src/robocar_lane/config/lane.yaml')) as track:
-            try:
-                bench.wrc_test('test-start', 85, Path(directory), track=track)
-            except RuntimeError as exc:
-                if not any(s in str(exc) for s in faults.get(case, ())):
-                    raise
-                print('Confirmed stop:', exc)
-            else:
-                assert case == 'track' and 2.67 < model.distance < 2.75
-            assert model.arm_requests == [True, False]
-            assert model.mode == 4 and not model.armed
-            assert model.commands[-1] == 0 and min(model.commands[:-1]) > 0
-            if case == 'track_stalled':
-                assert model.distance == 0. and len(model.commands) <= 23
-            elif case in faults:
-                assert len(model.commands) <= 11
-            print(case, model.distance, model.hold_transitions, len(model.commands))
+        recovering = case in ('track_recover', 'track_recover_camera', 'track_recover_scan')
+        with TemporaryDirectory() as directory:
+            params = Path(directory)/'camera.yaml'
+            params.write_text('lane_follower:\n  ros__parameters:\n    camera_pitch: 0.20\n')
+            with perception(bench, params) as track:
+                assert track.scan_config['speed'] == .15 and track.scan_config['start_behind_m'] == .23
+                check_track(bench, model, case, track, directory, faults, recovering)
         return
+    check_legs(bench, model, case)
+
+
+def check_track(bench, model, case, track, directory, faults, recovering):
+    try:
+        bench.wrc_test('test-start', 85, Path(directory), track=track)
+    except RuntimeError as exc:
+        if not any(s in str(exc) for s in faults.get(case, ())):
+            raise
+        print('Confirmed stop:', exc)
+    else:
+        assert (case == 'track' or recovering) and 2.87 < model.distance < 3.03
+        assert max(model.commands) >= .29
+    assert model.guided_count == (2 if recovering else 1)
+    assert model.arm_requests == [True, False]
+    assert model.mode == 4 and not model.armed
+    assert model.commands[-1] == 0
+    assert model.commands.count(0.) == (2 if recovering else 1)
+    if case == 'track_stalled':
+        assert model.distance == 0. and len(model.commands) <= 265
+    elif case in faults:
+        assert len(model.commands) <= 11
+    print(case, model.distance, model.hold_transitions, len(model.commands))
+
+
+def check_legs(bench, model, case):
     expected = {'blocked': 'obstacle', 'corner': 'obstacle_near_body',
                 'false_rest': 'not_stationary', 'bad_profile': 'WRC2_RATE_I',
                 'used_boot': 'Повторный Arm', 'wrong_boot': 'STAT_BOOTCNT'}

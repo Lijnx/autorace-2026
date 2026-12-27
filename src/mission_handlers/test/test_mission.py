@@ -44,16 +44,47 @@ def test_three_distinct_green_frames_without_ambiguity(race):
     assert cmd(race, 1.3)[0] > 0
 
 
+def test_real_start_needs_red_then_green(race):
+    race.red_confirmed = False
+    for t in (1., 1.1, 1.2):
+        race.detections(t, {'traffic_light_green'})
+    assert cmd(race)[2] == 'wait_green'
+    for t in (1.3, 1.6, 1.9, 2.2):
+        race.detections(t, {'traffic_light_red'})
+    assert race.red_confirmed
+    for t in (2.3, 2.36, 2.42):
+        race.detections(t, {'traffic_light_green'})
+    race.scan_stamp = race.image_stamp = race.odom_stamp = 2.42
+    assert cmd(race, 2.42)[2] == 'accelerate'
+
+
+def test_scan_glitch_in_gate_hold_keeps_gate_closed(race):
+    race.start = .1
+    race.change('gate_wait')
+    race.gate_time = .1
+    race.closed_at_stop = True
+    race.stationary = .1
+    race.seen_open = 4
+    race.detections(1.25, {'barrier_open'})
+    race.stop('invalid_scan')
+    assert cmd(race)[2] == 'gate_wait'
+    assert not race.can_release and not race.fault and not race.seen_open
+
+
 @pytest.mark.parametrize('sensor', ['image', 'scan', 'odom', 'detector'])
-def test_stale_data_latches(race, sensor):
+def test_stale_data_needs_fresh_scans_and_standstill(race, sensor):
     race.start = 1.
     race.change('track')
     race.detections(1.25, set())
     setattr(race, sensor+'_stamp', .5)
     v, w, state = cmd(race)
-    assert v == w == 0 and state.startswith('stale_')
+    assert v == w == 0 and state == 'sensor_pause' and race.pause_reason.startswith('stale_')
     setattr(race, sensor+'_stamp', 1.25)
     assert cmd(race) == (0., 0., state)
+    assert not race.can_release
+    race.pause_since = -25.
+    assert cmd(race)[2] == 'sensor_timeout'
+    assert race.fault == 'sensor_timeout'
 
 
 def test_gate_requires_closed_then_fresh_open_after_stop(race):
@@ -125,7 +156,7 @@ def test_hardware_release_requires_current_signal(race):
     assert cmd(race, 1.26) == (0., 0., 'wait_green')
 
 
-def test_scan_recovery_before_arm_only(race):
+def test_scan_recovery_requires_new_green_then_verified_standstill(race):
     scan = SimpleNamespace(ranges=np.full(720, 2.), angle_min=-math.pi,
                            angle_increment=math.pi/360, range_min=.05, range_max=16.)
     green = {'traffic_light_green'}
@@ -149,12 +180,24 @@ def test_scan_recovery_before_arm_only(race):
         race.detections(t, green)
         assert cmd(race, t) == (0., 0., 'wait_green')
     race.detections(1.61, green)
-    assert cmd(race, 1.61)[2] == 'accelerate'
+    assert cmd(race, 1.61)[2] == 'wait_green'
+    race.detections(1.62, green)
+    assert cmd(race, 1.62)[2] == 'accelerate'
+    race.resume_sensors = False
     scan.ranges[22] = -math.inf
     race.scan(1.62, scan)
     scan.ranges[22] = 2.
     race.scan(1.72, scan)
-    assert cmd(race, 1.72) == (0., 0., 'invalid_scan')
+    assert cmd(race, 1.72) == (0., 0., 'sensor_pause') and not race.can_release
+    for t in (1.8, 1.9, 2., 2.1):
+        race.odom(t, (0., 0., 0.), 0., 0.)
+        race.image_stamp = t
+        race.detections(t, set())
+        race.scan(t, scan)
+        assert cmd(race, t) == (0., 0., 'sensor_pause')
+    assert race.can_release
+    race.resume_sensors = True
+    assert cmd(race, 2.11)[0] > 0
 
 
 def test_closed_without_open_never_resumes(race):

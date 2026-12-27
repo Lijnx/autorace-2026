@@ -3,11 +3,11 @@ from contextlib import contextmanager
 import math
 import os
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 import time
 
 import cv2
-from lidar_perception.roadworks import blocked, scan_points
+from lidar_perception.roadworks import blocked, scan_points, scan_quality
 from motion_control.motion_control_node import CommandGuard
 from object_detection.detector_node import DetectorNode
 import rclpy
@@ -27,6 +27,10 @@ class Track:
     def __init__(self):
         self.allowed = self.latest = None
         self.emergency = False
+        self.pause_request = Event()
+        self.pause_reason = 'invalid_scan'
+        self.red_confirmed = False
+        self.scan_config = {}
         self.filter_c1_outliers = os.environ.get('ROBOCAR_C1_FILTER') == 'isolated'
 
     def observe(self, stamp, state, ready, speed, yaw_rate):
@@ -36,23 +40,35 @@ class Track:
         if self.emergency:
             raise RuntimeError('emergency_stop')
         decision = self.latest
-        if decision is None or not 0 <= bench.now()*1e-9 - decision[0] <= .15:
+        if decision is None or not -.04 <= bench.now()*1e-9 - decision[0] <= .25:
             raise RuntimeError('stale_mission')
         return decision
 
+    def points(self, bench):
+        return scan_points(bench.last['/scan'], {
+            **self.scan_config, 'laser_x': bench.cfg['turn']['laser_x_m'],
+            'laser_yaw': bench.cfg['laser_yaw_rad'], 'filter_c1_outliers': self.filter_c1_outliers})
+
+    def clear(self, bench):
+        pts = self.points(bench)
+        return pts is not None and not blocked(pts, 0., 0., 0., lap=True)
+
     def wait_green(self, bench, check):
-        print('Hold/Disarmed. Ожидание зелёного сигнала.', flush=True)
-        deadline = time.monotonic() + 120.
+        print('Hold/Disarmed. Ожидание красного сигнала.', flush=True)
+        deadline = time.monotonic() + self.scan_config.get('traffic_timeout', 300.)
+        announced = False
         while time.monotonic() < deadline:
             check()
             stamp, state, ready, v, w = self.decision(bench)
-            # Only before reservation/Guided/Arm, with the independent floor
-            # checks still running. A bad scan during motion remains terminal.
+            # Before Arm wait for a new scan; in motion a zero and Hold are required.
             if state == 'invalid_scan' and not ready and v == w == 0:
                 rclpy.spin_once(bench, timeout_sec=.04)
                 continue
             if state != 'wait_green':
                 raise RuntimeError(state)
+            if not announced and self.red_confirmed and self.clear(bench):
+                print('Красный подтверждён. Ожидание зелёного сигнала.', flush=True)
+                announced = True
             if ready:
                 self.start = stamp
                 return
@@ -65,10 +81,13 @@ class Track:
             raise RuntimeError('green_lost_before_arm')
 
     def drive(self, bench, publisher, select_mode, action):
-        # A zero ends a Guided session. Only these ordered pauses may resume.
+        # A zero ends a Guided session. Only resume after a verified Hold.
         stops = ('brake_hold',) if action == 'test-start' else ('brake_hold', 'gate_wait', 'done')
         previous = 'wait_green'
-        for expected in stops:
+        self.anchor = None
+        index = 0
+        while index < len(stops):
+            expected = stops[index]
             def ready():
                 _, state, can_release, _, _ = self.decision(bench)
                 if state != previous:
@@ -79,33 +98,58 @@ class Track:
                 bench.last.pop('/ap/cmd_vel')
                 bench.received.pop('/ap/cmd_vel')
                 bench.forwarded = False
+                if previous == 'sensor_pause':
+                    self.wait_sensors(bench, publisher, ready)
                 bench.resume(publisher, select_mode, ready=ready, timeout=60.)
-            if not ready():
+            if not ready() or not self.clear(bench):
                 raise RuntimeError('release_lost')
             with bench.enabled(publisher):
                 bench.floor_at_rest()
-                if not ready():
+                if not ready() or not self.clear(bench):
                     raise RuntimeError('release_lost')
                 bench.rest = bench.pause_mode = None
                 self.allowed = previous
                 try:
-                    self.segment(bench, publisher, previous, expected)
+                    result = self.segment(bench, publisher, previous, expected)
                 finally:
                     self.allowed = None
             feedback = bench.last.get('/ap/cmd_vel')
             if (not bench.forwarded or feedback is None or feedback.twist.linear.x != 0
                     or feedback.twist.angular.z != 0):
                 raise RuntimeError('missing_stop_feedback')
-            if not bench.wait(.6, lambda: stationary(bench.row(bench.last['/odom']))):
+            if not bench.wait(.6, lambda: stationary(bench.row(bench.last['/odom']))
+                              and 0 <= age(bench.now(), bench.last['/odom']) <= .35):
                 raise RuntimeError('stop_unconfirmed')
-            previous = expected
+            previous = result
+            if result == expected:
+                index += 1
+                self.anchor = None
+
+    def wait_sensors(self, bench, publisher, ready):
+        # No Guided request, fresh Arm or command while the data are missing.
+        while True:
+            status = bench.fresh_status()
+            if (status is None or status.mode != 4 or status.vehicle_type != 1
+                    or not status.armed or not status.flying or status.failsafe):
+                raise RuntimeError('hold_lost')
+            bench.check_graph(publisher)
+            bench.floor_graph()
+            self.check_progress()
+            if ready() and self.clear(bench):
+                bench.floor_at_rest()
+                return
+            rclpy.spin_once(bench, timeout_sec=.04)
+
+    def check_progress(self):
+        if time.monotonic()-self.last_progress > self.scan_config.get('no_progress_s', 25.):
+            raise RuntimeError('no_progress')
 
     def segment(self, bench, publisher, previous, expected):
-        guard = CommandGuard(.15, 0.)
+        guard = CommandGuard(.25, .04, .30)
         started = time.monotonic()
         last_send = None
-        last_progress = started
-        anchor = None
+        if self.anchor is None:
+            self.last_progress = started
         while True:
             now = time.monotonic()
             send = last_send is None or now-last_send >= .05
@@ -114,15 +158,15 @@ class Track:
                 bench.floor_graph()
             stamp, state, _, v, w = self.decision(bench)
             now = time.monotonic()
-            if stamp-self.start > 240 or (expected == 'brake_hold' and now-started > 38):
+            if stamp-self.start > 600:
                 raise RuntimeError('track_timeout')
-            if state == expected and v == w == 0 and guard.started:
-                return
+            if state in (expected, 'sensor_pause') and v == w == 0 and guard.started:
+                return state
             if not v:
                 # The acceleration ramp starts at t=0. Do not send this
                 # initial sample: runtime interprets a zero as a Hold request.
                 ramp_start = previous == 'wait_green' and state == 'accelerate'
-                if not guard.started and (state == previous or ramp_start) and now-started < .15:
+                if not guard.started and (state == previous or ramp_start) and now-started < .25:
                     rclpy.spin_once(bench, timeout_sec=.01)
                     continue
                 raise RuntimeError(f'Защитный останов: {state}')
@@ -130,44 +174,58 @@ class Track:
             speed, rate, result = guard.output(bench.now()*1e-9)
             if result != 'RAW_CMD' or speed <= 0:
                 raise RuntimeError(result)
-            row = self.check_motion(bench, speed, rate, started)
-            if anchor is None or math.hypot(row.x_m-anchor.x_m, row.y_m-anchor.y_m) >= .02:
-                anchor, last_progress = row, now
-            elif now-last_progress > 2.:
-                raise RuntimeError('no_progress')
+            self.allowed = None
+            row = self.check_motion(bench, speed, rate, started, state)
+            if row is None:
+                if last_send is None:
+                    raise RuntimeError('invalid_scan_before_motion')
+                self.pause_request.set()
+                return 'sensor_pause'
+            if self.anchor is None or math.hypot(row.x_m-self.anchor.x_m, row.y_m-self.anchor.y_m) >= .02:
+                self.anchor, self.last_progress = row, now
+            self.check_progress()
             if send:
                 elapsed = time.monotonic() - (last_send if last_send is not None else started)
-                if elapsed > .15 or guard.output(bench.now()*1e-9)[2] != 'RAW_CMD':
+                if elapsed > .25 or guard.output(bench.now()*1e-9)[2] != 'RAW_CMD':
                     raise RuntimeError(f'command_gap: {elapsed:.3f} s')
                 last_send = time.monotonic()
                 bench.send(publisher, speed, rate)
             rclpy.spin_once(bench, timeout_sec=.01)
 
-    def check_motion(self, bench, speed, rate, started):
+    def check_motion(self, bench, speed, rate, started, state):
         status = bench.fresh_status()
         if status is None or rover_error(status):
             raise RuntimeError('guided_lost')
         scan, odom = bench.last['/scan'], bench.last['/odom']
         now = bench.now()
-        if (scan.header.frame_id != 'laser_frame' or not 0 <= age(now, scan) <= .35
-                or odom.header.frame_id != 'odom' or odom.child_frame_id != 'base_footprint'
-                or not 0 <= age(now, odom) <= .30
-                or camera_error(now, bench.last.get('/camera/image_raw'), bench.cfg)):
+        camera = bench.last['/camera/image_raw']
+        if (scan.header.frame_id != 'laser_frame' or odom.header.frame_id != 'odom'
+                or odom.child_frame_id != 'base_footprint'
+                or min(age(now, m) for m in (scan, odom, camera)) < 0
+                or camera_error(now, camera, bench.cfg) == 'invalid_camera'):
             raise RuntimeError('invalid_track_sensors')
+        for topic, sensor, max_age, silence in (('/scan', 'scan', .40, .55), ('/odom', 'odom', .35, .50),
+                                                ('/camera/image_raw', 'camera', .40, .70)):
+            if age(now, bench.last[topic]) > max_age or time.monotonic()-bench.received[topic] > silence:
+                self.pause_reason = 'stale_'+sensor
+                return None
         row = bench.row(odom)
-        if (math.hypot(row.vx_m_s, row.vy_m_s) > .15 or abs(row.vy_m_s) > .04
-                or row.vx_m_s < -.02 or abs(row.wz_rad_s) > .55):
+        if (math.hypot(row.vx_m_s, row.vy_m_s) > .45 or abs(row.vy_m_s) > .04
+                or row.vx_m_s < -.02 or abs(row.wz_rad_s) > 1.2):
             raise RuntimeError('abnormal_velocity')
         # Independent check on the latest scan, also during the slalom.
-        points = scan_points(scan, {'laser_x': bench.cfg['turn']['laser_x_m'],
-                                    'laser_yaw': bench.cfg['laser_yaw_rad'],
-                                    'filter_c1_outliers': self.filter_c1_outliers})
-        if points is None or blocked(points, speed, rate, .021):
+        points = self.points(bench)
+        if points is None:
+            self.pause_reason = 'invalid_scan'
+            reason, share, gap = scan_quality(scan, self.scan_config)
+            print(f'C1: {reason}, usable={share:.1%}, blind={math.degrees(gap):.1f}°', flush=True)
+            return None
+        if blocked(points, speed, rate, 0., lap=True, slalom=state == 'roadworks'):
             raise RuntimeError('track_footprint')
         feedback = bench.last.get('/ap/cmd_vel')
         if time.monotonic()-bench.received.get('/ap/cmd_vel', started) > .35:
             raise RuntimeError('missing_drive_feedback')
-        if feedback is not None and not (0 < feedback.twist.linear.x <= .10
+        if feedback is not None and not (0 < feedback.twist.linear.x <= .30
                                          and abs(feedback.twist.angular.z) <= .30):
             raise RuntimeError('unexpected_drive_feedback')
         return row
@@ -183,6 +241,7 @@ def perception(bench: Bench, params=Path('/lane.yaml')):
     track = Track()
     lane = LaneFollower(supervisor=track, cli_args=['--ros-args', '--params-file', str(params)],
                         parameter_overrides=[Parameter('race', value=True)])
+    track.scan_config = lane.race.p.copy()
     if track.filter_c1_outliers:
         lane.race.p['filter_c1_outliers'] = True
         print('C1: фильтрация одиночных выбросов ниже range_min активна.', flush=True)

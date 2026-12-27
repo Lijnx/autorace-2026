@@ -27,7 +27,25 @@ case "$mode" in
     ;;
   build-track)
     exec docker build --network none --build-arg "ROBOT_BASE=$image" \
-      -f tools/docker/Dockerfile.track -t autorace-robot:track .
+      -f tools/docker/Dockerfile.track -t autorace-robot:lap .
+    ;;
+  lidar-check)
+    dev=/dev/ttyS0
+    [[ -c $dev && $(stat -Lc '%t:%T' "$dev") == 4:40 ]] || exit 1
+    command -v fuser >/dev/null || exit 1
+    if fuser -s "$dev" || docker container inspect autorace-bench >/dev/null 2>&1; then
+      echo 'Остановите стенд и освободите UART лидара.' >&2
+      exit 1
+    fi
+    mkdir -p local
+    capture=$(mktemp --suffix=.npz "$repo/local/c1-XXXXXXXX")
+    echo "Запись: $capture"
+    exec docker run --init --rm --name autorace-preview --network none --pull never \
+      --cap-drop ALL --security-opt no-new-privileges -e ROS_DOMAIN_ID \
+      --device "$dev:$dev:rw" --group-add "$(stat -Lc %g "$dev")" \
+      -v "$repo/tools/robot/lidar_check.py:/check.py:ro" \
+      -v "$capture:/capture.npz:rw" \
+      "${ROBOT_IMAGE:-autorace-robot:lap}" python3 -Bu /check.py /capture.npz
     ;;
   fetch)
     mkdir -p local/robot-sources
@@ -53,7 +71,7 @@ case "$mode" in
     ;;
   preview|camera|offline|track-preview|npu-preview) ;;
   *)
-    echo "Usage: bash tools/robot/robot.sh {fetch|build|fetch-track|build-track|track-preview|fetch-npu|build-npu|npu-preview|offline|camera|preview|check|probe|start|status|measure|stop|shutdown|check-floor|test-forward|test-wheels|test-short|test-meter|test-resume|test-left|test-right|test-corner|test-start|test-track}" >&2
+    echo "Usage: bash tools/robot/robot.sh {fetch|build|fetch-track|build-track|track-preview|lidar-check|fetch-npu|build-npu|npu-preview|offline|camera|preview|check|probe|start|status|measure|stop|shutdown|check-floor|test-forward|test-wheels|test-short|test-meter|test-resume|test-left|test-right|test-corner|test-start|test-track}" >&2
     exit 2
     ;;
 esac
@@ -88,7 +106,7 @@ else
   [[ $(stat -Lc %t "$video") == 51 ]] || { echo "Invalid video device: $video" >&2; exit 1; }
 fi
 if [[ $mode == track-preview ]]; then
-  image=autorace-robot:track
+  image=${ROBOT_IMAGE:-autorace-robot:lap}
   flags+=(-e ROBOCAR_DETECTOR=opencv)
   args+=(detector:=true)
 elif [[ $mode == npu-preview ]]; then

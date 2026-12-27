@@ -33,6 +33,9 @@ class LaneFollower(Node):
         if race:
             defaults.update(yaml.safe_load(config.with_name('race.yaml').read_text())
                             ['lane_follower']['ros__parameters'])
+            if not self.get_parameter('use_sim_time').value:
+                defaults.update(yaml.safe_load(config.with_name('race_robot.yaml').read_text())
+                                ['lane_follower']['ros__parameters'])
         self.p = {
             key: self.declare_parameter(key, value, ParameterDescriptor(read_only=True)).value
             for key, value in defaults.items()
@@ -46,15 +49,24 @@ class LaneFollower(Node):
             from mission_handlers.mission.mission_manager import MissionManager
             from vision_msgs.msg import Detection2DArray
             self.p['clock_skew'] = .025 if self.get_parameter('use_sim_time').value else 0.
-            if not (0 < self.p['speed'] <= .10 and 0 < self.p['max_yaw_rate'] <= .30
+            self.p['require_red'] = supervisor is not None
+            if not (0 < self.p['speed'] <= .15 and 0 < self.p['max_yaw_rate'] <= .30
+                    and 0 < self.p['straight_speed'] <= .30
+                    and 0 < self.p['roadworks_speed'] <= .10
+                    and 0 < self.p['gate_approach_speed'] <= .12
+                    and 0 < self.p['acceleration'] <= .32 and 0 < self.p['braking'] <= .24
+                    and 0 < self.p['stop_tolerance_m'] < self.p['stop_inside_m'] <= .24
+                    and self.p['green_min_s'] >= .11 and self.p['red_min_s'] >= .8
+                    and 0 < self.p['max_blind_deg'] <= 55 < self.p['travel_half_angle_deg'] <= 180
+                    and .25 <= self.p['min_usable_share'] <= 1.
                     and self.p['green_frames'] >= 3 and self.p['gate_frames'] >= 3
-                    and 0 < self.p['detector_timeout'] <= .5
+                    and 0 < self.p['detector_timeout'] <= .40 and 0 < self.p['scan_timeout'] <= .40
+                    and 0 <= self.p['start_behind_m'] <= .23 and 0 < self.p['no_progress_s'] <= 25.
                     and 0 < self.p['odom_timeout'] <= .35
-                    and .02 <= self.p['margin_m'] <= .10
                     and .20 <= self.p['gate_stop_m'] <= .46
                     and 0 < self.p['gate_after_m'] < self.p['gate_limit_m'] <= 7.30
                     and 0 < self.p['finish_limit_m'] <= 2.25
-                    and 0 < self.p['max_duration_s'] <= 240
+                    and 0 < self.p['max_duration_s'] <= 600 and 0 < self.p['max_travel_m'] <= 30
                     and 2.55 <= self.p['brake_m'] <= 2.8
                     and self.p['brake_hold_s'] >= 1. and self.p['gate_wait_s'] >= .5):
                 raise ValueError('Unsafe race parameters')
@@ -70,6 +82,7 @@ class LaneFollower(Node):
         self.calibration = self.detector = None
         self.image_stamp = self.scan_stamp = None
         self.error = self.distance = self.state = None
+        self.single_since = None
         self.blocked = False
         self.yaw_rate = None
 
@@ -106,9 +119,11 @@ class LaneFollower(Node):
             return
         labels = {d.id for d in msg.detections if get_detection_confidence(d) >= .5}
         self.race.detections(stamp, labels)
+        if self.supervisor:
+            self.supervisor.red_confirmed = self.race.red_confirmed
         light = self.race.light.upper()
         if self.race.phase == 'wait_green' and light == 'GREEN':
-            light = ('GREEN_CONFIRMED' if self.race.green >= self.p['green_frames']
+            light = ('GREEN_CONFIRMED' if self.race.green_confirmed()
                      else 'GREEN_CANDIDATE')
         self.light_pub.publish(String(data=light))
         self.gate_pub.publish(String(data=self.race.barrier.upper()))
@@ -132,10 +147,9 @@ class LaneFollower(Node):
         now = self.get_clock().now().nanoseconds * 1e-9
         if self.image_stamp is not None and stamp <= self.image_stamp:
             return
-        self.image_stamp = stamp
-        self.error = self.yaw_rate = None
-        if self.race:
-            self.race.frame_ok = False
+        if not self.race:
+            self.image_stamp = stamp
+            self.error = self.yaw_rate = None
         if (self.detector is None or self.calibration[:2] != (msg.width, msg.height)
                 or now - stamp > self.p['camera_timeout']):
             return
@@ -145,10 +159,19 @@ class LaneFollower(Node):
             lane = self.detector.detect(bgr, finish=at_finish)
             if self.race:
                 self.race.image(stamp, bgr, lane, self.detector)
+                self.image_stamp = stamp
+                self.yaw_rate = None
         except (CvBridgeError, cv2.error, ValueError) as exc:
             self.get_logger().error(str(exc), throttle_duration_sec=2.0)
             return
         self.error = lane.error
+        if self.p.get('single_tape_timeout_s') and self.race.start is not None:
+            if lane.yellow.any() and lane.white.any():
+                self.single_since = None
+            elif self.single_since is None:
+                self.single_since = stamp
+            elif stamp-self.single_since > self.p['single_tape_timeout_s']:
+                self.error = None
         if self.error is not None:
             self.error_pub.publish(Float32(data=self.error))
         if self.debug_pub.get_subscription_count():
@@ -189,6 +212,10 @@ class LaneFollower(Node):
         if self.race:
             if self.supervisor:
                 self.race.release = self.supervisor.allowed == self.race.phase
+                self.race.resume_sensors = self.supervisor.allowed == 'sensor_pause'
+                if self.supervisor.pause_request.is_set():
+                    self.supervisor.pause_request.clear()
+                    self.race.stop(self.supervisor.pause_reason)
                 if self.count_publishers('/perception/detections') > 1:
                     self.race.fault = 'detector_conflict'
             if self.error is not None and self.yaw_rate is None:
@@ -204,6 +231,8 @@ class LaneFollower(Node):
                 stamps = (self.race.image_stamp, self.race.scan_stamp, self.race.odom_stamp)
                 ages = [round(now-t, 3) if t is not None else None for t in stamps]
                 self.get_logger().info(f'{state} s={self.race.travel:.3f} t={now:.3f} ages={ages}')
+                if state == 'sensor_pause':
+                    self.get_logger().warning(f'Ожидание данных: {self.race.pause_reason}')
                 self.state = state
                 self.status_pub.publish(String(data=state))
                 self.mission_pub.publish(String(data=state.upper()))

@@ -27,13 +27,15 @@ def stationary(row):
 class RestCheck:
     """Require a continuous, stationary odometry interval before floor motion."""
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, *, resume_lap=False):
         p = cfg['meter']
         self.duration = p['rest_s']
         self.drift = p['rest_drift_m']
         self.yaw = p['rest_yaw_rad']
         if not (3 <= self.duration <= 10 and 0 < self.drift <= .005 and 0 < self.yaw <= .01):
             raise ValueError('Недопустимые ограничения проверки покоя')
+        if resume_lap:
+            self.duration = .25
         self.first = self.last = None
         self.count = 0
 

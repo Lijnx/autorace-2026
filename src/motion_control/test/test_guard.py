@@ -35,3 +35,14 @@ def test_watchdog_does_not_resume():
     assert guard.output(1.16) == (0., 0., 'stale_cmd_raw')
     guard.update(1.17, .1, .1, 1.17)
     assert guard.output(1.17)[:2] == (0., 0.)
+
+
+def test_lap_limits():
+    guard = CommandGuard(.25, .04, .30)
+    guard.update(1., .30, -.30, 1.)
+    assert guard.output(1.25) == (.30, -.30, 'RAW_CMD')
+    guard.update(1.251, .15, 0., 1.251)
+    assert guard.output(1.251) == (0., 0., 'command_gap')
+    guard = CommandGuard(.25, .04, .30)
+    guard.update(1., .301, 0., 1.)
+    assert guard.output(1.) == (0., 0., 'command_limit')

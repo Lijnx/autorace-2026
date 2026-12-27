@@ -15,10 +15,11 @@ from std_msgs.msg import Bool, String
 class CommandGuard:
     """Keep the original timestamp. Never turn a stop into a ramp or a restart."""
 
-    def __init__(self, timeout: float, skew: float) -> None:
-        if not 0 < timeout <= .25 or not 0 <= skew <= .05:
+    def __init__(self, timeout: float, skew: float, max_speed: float = .10) -> None:
+        if not 0 < timeout <= .25 or not 0 <= skew <= .05 or not 0 < max_speed <= .30:
             raise ValueError('Invalid command timeout or clock skew')
         self.timeout, self.skew = timeout, skew
+        self.max_speed = max_speed
         self.stamp: Optional[float] = None
         self.fault: Optional[str] = None
         self.started = False
@@ -27,7 +28,7 @@ class CommandGuard:
     def update(self, stamp: float, v: float, w: float, now: float) -> None:
         if not all(map(math.isfinite, (stamp, v, w, now))):
             self.fault = 'nonfinite_command'
-        elif not 0 <= v <= .100001 or abs(w) > .300001:
+        elif not 0 <= v <= self.max_speed + 1e-6 or abs(w) > .300001:
             self.fault = 'command_limit'
         elif not -self.skew <= now - stamp <= self.timeout:
             self.fault = 'invalid_stamp'
@@ -59,8 +60,8 @@ class MotionControlNode(Node):
         drive = self.declare_parameter('drive', False).value
         if drive and not sim:
             raise ValueError('Physical motion requires the hardware supervisor')
-        self.guard = CommandGuard(self.declare_parameter('timeout_s', .15).value,
-                                  .025 if sim else 0.)
+        self.guard = CommandGuard(self.declare_parameter('timeout_s', .25).value,
+                                  .025 if sim else 0., .30)
         self.cmd = self.create_publisher(TwistStamped, '/cmd_vel', 1) if drive else None
         status = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.status = self.create_publisher(String, '/motion_control/status', status)
