@@ -88,9 +88,12 @@ class Model(Node):
         return self.get_clock().now().to_msg()
 
     def status(self):
-        state = Status(vehicle_type=1, mode=self.mode, armed=self.armed, flying=self.armed)
+        safety = self.fault('floor_track_safety')
+        state = Status(vehicle_type=1, mode=self.mode, armed=self.armed, flying=self.armed and not safety)
         state.header.stamp = self.now()
         self.clock_out.publish(state.header.stamp)
+        if self.fault('floor_track_status') and not self.holds:
+            return
         self.states.publish(state)
 
     def params(self, request, response):
@@ -144,7 +147,7 @@ class Model(Node):
         stalled = self.scenario in ('floor_drive_timeout', 'floor_track_stalled') or (
             self.scenario == 'floor_delayed' and len(self.commands) <= 17)
         self.speed = 0. if stalled else msg.twist.linear.x
-        if self.scenario == 'wheels_usb_disarm' and len(self.commands) == 6:
+        if self.scenario in ('wheels_usb_disarm', 'floor_track_disarm') and len(self.commands) == 6:
             self.armed = False
             self.speed = 0.
             self.status()
@@ -300,6 +303,9 @@ def check_floor(bench, model):
     if case.startswith('track'):
         from robocar_hardware.track import perception
         faults = {
+            'track_safety': ('emergency_stop', 'guided_lost'),
+            'track_disarm': ('emergency_stop', 'guided_lost'),
+            'track_status': ('guided_lost', 'unexpected_drive_feedback'),
             'track_camera': ('no_progress', 'sensor_timeout'),
             'track_scan': ('no_progress', 'sensor_timeout'),
             'track_odom': ('stale_odom', 'stop_unconfirmed', 'guided_lost'),
@@ -330,12 +336,18 @@ def check_track(bench, model, case, track, directory, faults, recovering):
         assert (case == 'track' or recovering) and 2.87 < model.distance < 3.03
         assert max(model.commands) >= .29
     assert model.guided_count == (2 if recovering else 1)
-    assert model.arm_requests == [True, False]
+    assert model.arm_requests == ([True] if case == 'track_disarm' else [True, False])
     assert model.mode == 4 and not model.armed
+    if case == 'track_disarm':
+        assert model.speed == 0. and len(model.commands) == 6
+        print('External Disarm: no restart, Hold verified')
+        return
     assert model.commands[-1] == 0
     assert model.commands.count(0.) == (2 if recovering else 1)
     if case == 'track_stalled':
         assert model.distance == 0. and len(model.commands) <= 265
+    elif case == 'track_status':
+        assert len(model.commands) <= 22
     elif case in faults:
         assert len(model.commands) <= 11
     print(case, model.distance, model.hold_transitions, len(model.commands))

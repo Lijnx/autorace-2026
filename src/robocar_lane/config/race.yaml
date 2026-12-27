@@ -30,12 +30,13 @@ lane_follower:
     block_offset_m: 0.188
     slalom_m: 0.072
     gate_after_m: 4.1
-    gate_stop_m: 0.34  # axle to near edge; nose extends another 66 mm
+    gate_stop_m: 0.135  # axle to near edge; nose extends another 66 mm
     gate_limit_m: 7.30  # fail closed before the boom if the line was missed
     finish_limit_m: 2.25
     gate_wait_s: 0.75
     gate_timeout: 60.0
     gate_frames: 4
+    gate_open_s: 0.40
     finish_extra_m: 0.12
     max_duration_s: 600.0
     max_travel_m: 30.0

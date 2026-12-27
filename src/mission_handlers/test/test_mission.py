@@ -97,18 +97,24 @@ def test_gate_requires_closed_then_fresh_open_after_stop(race):
     for t in (1., 1.1, 1.2):
         race.detections(t, {'barrier_closed'})
         race.image(t, road, SimpleNamespace(road=road), SimpleNamespace(origin=(136, 176), SCALE=200))
+    assert cmd(race)[2] == 'to_gate'
+    race.travel += .17
+    assert .04 < cmd(race)[0] < .12
+    race.travel += .03
     assert cmd(race) == (0., 0., 'gate_wait')
     for t in np.arange(1.35, 2.45, .1):
         race.odom(t, (0., 0., 0.), 0., 0.)
         race.scan_stamp = race.image_stamp = t
         race.detections(t, set())
         assert cmd(race, t) == (0., 0., 'gate_wait')
-    for _ in range(4):
+    for i in range(5):
         t += .1
         race.odom(t, (0., 0., 0.), 0., 0.)
         race.scan_stamp = race.image_stamp = t
         race.detections(t, {'barrier_open'})
         result = cmd(race, t)
+        if i < 4:
+            assert result == (0., 0., 'gate_wait')
     assert result[2] == 'gate_cross'
     race.detections(t+.01, {'barrier_closed'})
     assert cmd(race, t+.01) == (0., 0., 'gate_closed')

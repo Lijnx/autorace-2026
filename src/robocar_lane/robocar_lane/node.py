@@ -63,7 +63,7 @@ class LaneFollower(Node):
                     and 0 < self.p['detector_timeout'] <= .40 and 0 < self.p['scan_timeout'] <= .40
                     and 0 <= self.p['start_behind_m'] <= .23 and 0 < self.p['no_progress_s'] <= 25.
                     and 0 < self.p['odom_timeout'] <= .35
-                    and .20 <= self.p['gate_stop_m'] <= .46
+                    and .135 <= self.p['gate_stop_m'] <= .46 and self.p['gate_open_s'] >= .40
                     and 0 < self.p['gate_after_m'] < self.p['gate_limit_m'] <= 7.30
                     and 0 < self.p['finish_limit_m'] <= 2.25
                     and 0 < self.p['max_duration_s'] <= 600 and 0 < self.p['max_travel_m'] <= 30

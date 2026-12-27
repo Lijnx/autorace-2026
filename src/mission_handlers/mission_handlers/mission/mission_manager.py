@@ -30,6 +30,7 @@ class MissionManager:
         self.line_target = self.hold_pose = None
         self.line_count = 0
         self.closed_at_stop = False
+        self.open_since = None
         self.light = self.barrier = 'unknown'
         self.release = True  # physical supervisor holds this false until Guided/enable
         self.can_release = False
@@ -78,7 +79,12 @@ class MissionManager:
             if self.phase == 'gate_wait' and stamp > self.gate_time:
                 if self.seen_closed >= 3:
                     self.closed_at_stop = True
-                self.seen_open = self.seen_open+1 if self.barrier == 'open' else 0
+                if self.barrier == 'open':
+                    if not self.seen_open:
+                        self.open_since = stamp
+                    self.seen_open += 1
+                else:
+                    self.seen_open = 0
         if self.phase == 'gate_cross' and self.barrier == 'closed':
             self.stop('gate_closed')
 
@@ -191,7 +197,7 @@ class MissionManager:
             hsv = cv2.cvtColor(strip, cv2.COLOR_BGR2HSV)
             rows = np.flatnonzero((cv2.inRange(hsv, (8, 50, 55), (30, 255, 255)) > 0)
                                   .mean(axis=1) >= .64)
-            if len(rows) >= 5 and rows[-1] < len(road)-2:
+            if len(rows) >= 5 and rows[-1]-rows[-5] <= 10 and rows[-1] < len(road)-2:
                 depth = (detector.origin[1]-rows[-1])/detector.SCALE
                 estimate = self.travel + depth + self.p['stop_inside_m']
                 if .18 <= depth <= .70 and abs(estimate-self.nominal_stop) <= .35:
@@ -299,14 +305,16 @@ class MissionManager:
         if self.phase == 'to_gate':
             if self.travel-self.entered > p['gate_limit_m']:
                 return self.stop('missing_stop_line')
-            if self.line_count >= 3 and self.line_target-self.travel <= p['gate_stop_m']:
+            if (self.line_count >= 3 and
+                    self.line_target-self.travel <= p['gate_stop_m'] + p['stop_tolerance_m']):
                 self.change('gate_wait')
                 self.gate_time = now
                 self.closed_at_stop = self.seen_closed >= 3
                 self.seen_open = 0
         if self.phase == 'gate_wait':
             self.can_release = (not self.recovery_scans and self.held(p['gate_wait_s']) and self.closed_at_stop
-                                and self.seen_open >= p['gate_frames'])
+                                 and self.seen_open >= p['gate_frames'] and self.open_since is not None
+                                 and self.detector_stamp-self.open_since >= p['gate_open_s']-1e-8)
             if self.can_release and self.release:
                 self.change('gate_cross')
         if self.phase == 'gate_cross' and self.travel-self.entered > 1.:
@@ -336,6 +344,9 @@ class MissionManager:
                 limit = p['roadworks_speed']
             elif self.phase == 'to_gate' and self.travel-self.entered >= p['gate_after_m']:
                 limit = p['gate_approach_speed']
+                if self.line_count >= 3:
+                    remaining = self.line_target-self.travel-p['gate_stop_m']
+                    limit = min(limit, max(.04, 1.8*remaining))
             v = min(limit, p['max_yaw_rate']/max(.01, abs(curvature)))
             w = curvature*v
         if not math.isfinite(v+w) or not 0 <= v <= .300001 or abs(w) > .300001:

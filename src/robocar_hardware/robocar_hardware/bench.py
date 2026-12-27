@@ -78,6 +78,7 @@ class Bench(Node):
         self.rest_error = None
         self.turning = 0
         self.track = None
+        self.watch_track_arm = False
         self.pause_mode = None
         if camera:
             self.create_subscription(Image, '/camera/image_raw',
@@ -100,6 +101,11 @@ class Bench(Node):
         self.received[topic] = time.monotonic()
         if topic == '/ap/time':
             self.clock_jump |= self.clock_ap.observe(ns(msg), self.now(), self.received[topic])
+        elif topic == '/ap/status' and self.watch_track_arm:
+            # A brief Safety or Disarm event can arrive during an RPC, before
+            # the next motion tick. Never let a later good status erase it.
+            if not msg.armed or not msg.flying or msg.failsafe or msg.vehicle_type != 1:
+                self.track.emergency = True
         elif topic == '/scan':
             self.scan_times.append(ns(msg.header.stamp))
         elif topic == '/camera/image_raw':
@@ -270,7 +276,7 @@ class Bench(Node):
         self.request(self.control, SetBool.Request(data=False))
         # After an external Disarm the runtime relinquishes control without
         # requesting Hold. wheel_test's finally selects and verifies Hold.
-        if self.wheels_free:
+        if self.wheels_free or self.watch_track_arm:
             status = self.fresh_status()
             if status is not None and not status.armed:
                 return
@@ -465,6 +471,7 @@ class Bench(Node):
                              and not rover_error(s)):
                 raise RuntimeError('Arm или Safety не подтверждены')
             confirmed = True
+            self.watch_track_arm = track is not None
             self.check_inputs()
             self.request(self.ready, Trigger.Request())
             publisher = self.create_publisher(TwistStamped, '/cmd_vel', 1)
@@ -505,6 +512,7 @@ class Bench(Node):
                     self.check_graph(publisher)
                     rclpy.spin_once(self, timeout_sec=min(remaining, .05))
         finally:
+            self.watch_track_arm = False
             self.rest = None
             self.pause_mode = None
             disarm_rejected = False
