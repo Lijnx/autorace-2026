@@ -66,19 +66,37 @@ def verify(bench, expected, directory=ATTEMPTS, calibration=Path('/lane.yaml')):
     boot = checked_boot(values.get('STAT_BOOTCNT'), expected, directory)
     print(f'Pixhawk №{boot}, домен {bench.domain}, WRC, MOT_THR_MAX={values["MOT_THR_MAX"]}: OK')
     if expected is not None:
-        from .track import perception
+        from .track import WAITING, perception
         with perception(bench, calibration) as track:
             bench.track = track
+            bench.cfg['scan_timeout_s'] = track.scan_config['scan_timeout']
+            bench.cfg['meter']['camera_timeout_s'] = track.scan_config['camera_timeout']
+            bench.wait_perception = True
             since = bench.now()
-            bench.wait(2.)
-            bench.floor_graph()
-            bench.floor_at_rest()
-            _, state, _, v, w = track.decision(bench)
-            if state != 'wait_green' or v or w or track.points(bench) is None:
-                raise RuntimeError(f'Проверьте камеру и лидар: {state}')
-            camera = sensor_rate('Камера', bench.camera_times, since)
-            lidar = sensor_rate('C1', bench.scan_times, since)
-            print(f'Камера {camera:.2f} Гц, C1 {lidar:.2f} Гц, OpenCV: OK')
+            # Retry a short dropout in the queue, without requiring a lane or
+            # a traffic light here. Only a complete healthy window earns READY.
+            for attempt in range(3):
+                bench.wait(2.)
+                bench.floor_graph()
+                pending = bench.floor_at_rest()
+                _, state, _, v, w = track.decision(bench)
+                if v or w or (state != 'wait_green' and state not in WAITING):
+                    raise RuntimeError(f'Проверка восприятия: {state}')
+                try:
+                    if pending or state != 'wait_green' or track.points(bench) is None:
+                        reason = pending or ('invalid_scan' if state == 'wait_green' else state)
+                        raise RuntimeError(WAITING[reason])
+                    camera = sensor_rate('Камера', bench.camera_times, since)
+                    lidar = sensor_rate('C1', bench.scan_times, since)
+                except RuntimeError as exc:
+                    if attempt == 2:
+                        raise
+                    print(f'{exc}. Повторяю проверку датчиков.', flush=True)
+                    since = bench.now()
+                    continue
+                print(f'Камера {camera:.2f} Гц, C1 {lidar:.2f} Гц, OpenCV: OK')
+                break
+            bench.wait_perception = False
     bench.check_graph()
     status = bench.fresh_status()
     if status is None or '/ap/cmd_vel' in bench.last:

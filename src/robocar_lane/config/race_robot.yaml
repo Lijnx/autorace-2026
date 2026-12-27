@@ -8,4 +8,3 @@ lane_follower:
     white_low: [0, 0, 60]
     white_high: [179, 50, 255]
     tape_brightness_share: 0.70
-    single_tape_timeout_s: 30.0

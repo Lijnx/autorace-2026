@@ -86,6 +86,7 @@ class Bench(Node):
         self.clock_jump = False
         self.rest = None
         self.rest_error = None
+        self.wait_perception = False
         self.turning = 0
         self.track = None
         self.watch_track_arm = False
@@ -107,6 +108,10 @@ class Bench(Node):
         return self.get_clock().now().nanoseconds
 
     def observe(self, topic, msg):
+        if (self.track is not None and topic == '/camera/image_raw'
+                and len(msg.data) != msg.step * msg.height):
+            # Keep the original timestamp of the last complete frame.
+            return
         self.last[topic] = msg
         self.received[topic] = time.monotonic()
         if topic == '/ap/time':
@@ -341,38 +346,44 @@ class Bench(Node):
             raise RuntimeError('До старта получены команды')
         error = sensor_error(self.now(), self.last.get('/scan'), self.last.get('/odom'), self.cfg,
                              lap=self.track is not None)
-        if error:
+        waiting = self.wait_perception and self.track is not None
+        if error and not (waiting and error == 'stale_scan'):
             if error == 'obstacle':
                 self.report_sector(self.last['/scan'])
             raise RuntimeError(error)
-        self.floor_checks()
+        camera = self.floor_checks(waiting=waiting)
         twist = self.last.get('/ap/twist/filtered')
         if (twist is None or self.clock_ap.problem(ns(twist.header.stamp), self.now(),
                                                     time.monotonic(), max_age=.35)):
             raise RuntimeError('stale_ap_twist')
         if not stationary(self.row(self.last['/odom'])):
             raise RuntimeError('not_stationary')
+        return error or camera
 
     def resume(self, publisher, select_mode, *, ready=None, timeout=None):
         """Only after a completed leg and a confirmed zero, never after a fault."""
         self.rest = RestCheck(self.cfg, resume_lap=self.track is not None)
         self.pause_mode = (4,)
+        self.wait_perception = self.track is not None
         print(f'Проверка неподвижности в Hold/Armed: {self.rest.duration:.2f} с.', flush=True)
         deadline = time.monotonic() + (timeout or self.rest.duration + 1.)
         while True:
-            self.floor_at_rest()
+            pending = self.floor_at_rest()
             status = self.fresh_status()
             if (status is None or status.mode != 4 or status.vehicle_type != 1
                     or not status.armed or not status.flying or status.failsafe):
                 raise RuntimeError('hold_lost')
             self.floor_graph()
             self.check_graph(publisher)
-            if (self.rest.ready() and (ready is None or ready())
+            if (not pending and self.rest.ready() and (ready is None or ready())
                     and (self.track is None or self.track.clear(self))):
                 break
+            if self.track is not None and self.track.emergency:
+                raise RuntimeError('emergency_stop')
             if time.monotonic() >= deadline:
                 raise RuntimeError('hold_timeout')
             rclpy.spin_once(self, timeout_sec=.05)
+        self.wait_perception = False
         print(f'Покой в Hold подтверждён: {self.rest.count} отсчётов.', flush=True)
         self.pause_mode = (4, 15)
         select_mode(15)
@@ -396,6 +407,7 @@ class Bench(Node):
             raise ValueError('Для заезда нужен аппаратный контроллер трассы')
         floor = action in (*TARGETS, *TRIALS, 'check-floor') or track is not None
         self.track = track
+        self.wait_perception = track is not None
         if track is not None:
             self.cfg['scan_timeout_s'] = .40
             self.cfg['meter']['camera_timeout_s'] = .40
@@ -427,8 +439,7 @@ class Bench(Node):
             self.check_graph()
             if floor:
                 self.floor_graph()
-                self.floor_at_rest()
-                return
+                return self.floor_at_rest()
             for topic in ('/odom', '/scan', '/ap/status', '/ap/time'):
                 if self.count_publishers(topic) != 1:
                     raise RuntimeError(f'Нужен один издатель {topic}')
@@ -453,10 +464,11 @@ class Bench(Node):
             if not self.wait(self.rest.duration + 1, lambda: self.rest_error or self.rest.ready()):
                 raise RuntimeError('Недостаточная частота одометрии в покое')
             before_arm(4)
-            if len(set(self.camera_times)) < 3 or len(set(self.scan_times)) < 3:
+            if track is None and (len(set(self.camera_times)) < 3 or len(set(self.scan_times)) < 3):
                 raise RuntimeError('Недостаточно кадров или сканов')
             print(f'Покой: {self.rest.count} отсчётов, WRC, загрузка {expected_boot}.')
-            self.report_sector(self.last['/scan'])
+            if track is None:
+                self.report_sector(self.last['/scan'])
             if action == 'check-floor':
                 self.rest = None
                 print('Проверка без Arm завершена, Hold/Disarmed.')
@@ -466,6 +478,7 @@ class Bench(Node):
         prearm = self.create_client(Trigger, '/ap/prearm_check')
         if track is not None:
             track.wait_green(self, lambda: before_arm(4))
+            self.wait_perception = False
             if prepared:
                 # The light can stay red for minutes. Re-read the counter before
                 # committing the attempt; never follow a reboot to a new number.
@@ -561,9 +574,9 @@ class Bench(Node):
         print('Проезд завершён. Сверьте путь и выбег рулеткой.' if floor else
               'Импульс завершён. Сверьте оба энкодера по USB.')
 
-    def floor_checks(self):
+    def floor_checks(self, *, waiting=False):
         error = camera_error(self.now(), self.last.get('/camera/image_raw'), self.cfg)
-        if error:
+        if error and not (waiting and error == 'stale_camera'):
             raise RuntimeError(error)
         if self.track is None and footprint_blocked(self.last['/scan'], self.cfg['laser_yaw_rad']):
             raise RuntimeError('obstacle_near_body')
@@ -571,6 +584,7 @@ class Bench(Node):
             error = turn_clearance(self.last['/scan'], self.cfg)
             if error:
                 raise RuntimeError(error)
+        return error
 
     def floor_graph(self):
         for topic in ('/odom', '/scan', '/camera/image_raw', '/ap/status', '/ap/time',

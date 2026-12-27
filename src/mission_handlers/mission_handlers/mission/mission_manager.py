@@ -12,7 +12,7 @@ from ..stop_line.stop_line_handler import line_distance
 
 
 RECOVERABLE = {'invalid_scan', 'stale_scan', 'stale_camera', 'stale_detector', 'stale_odom',
-               'invalid_frame'}
+               'incomplete_frame', 'camera_covered', 'lost_lane'}
 
 
 class MissionManager:
@@ -25,7 +25,7 @@ class MissionManager:
         self.stationary = self.pair = self.finish = None
         self.travel = self.entered = self.velocity = self.spin = 0.
         self.green = self.seen_open = self.seen_closed = self.pair_count = 0
-        self.frame_ok = False
+        self.camera_fault = self.wait_reason = None
         self.detector_stamp = self.ready = self.gate_time = None
         self.line_target = self.hold_pose = None
         self.line_count = 0
@@ -182,13 +182,13 @@ class MissionManager:
             if self.pair_count >= 3:
                 self.change('roadworks')
 
-    def image(self, stamp, bgr, lane, detector):
+    def image(self, stamp, lane, detector):
         if self.image_stamp is not None and stamp-self.image_stamp > self.p['camera_timeout']:
             self.stop('stale_camera')
             self.green = 0
         self.image_stamp = stamp
-        self.frame_ok = bool(np.ptp(lane.road) > 40 and np.std(bgr) > 8)
-        if self.phase == 'accelerate' and self.frame_ok and not self.braking:
+        self.camera_fault = None
+        if self.phase == 'accelerate' and not self.braking:
             # Brown patch in the metric road projection. Use the same colour,
             # consistency and edge thresholds as the real start_brake profile.
             road = lane.road
@@ -231,6 +231,7 @@ class MissionManager:
 
     def command(self, now, error, yaw_rate, distance):
         self.can_release = False
+        self.wait_reason = None
         if self.fault or self.phase == 'done':
             return 0., 0., self.fault or 'done'
         p = self.p
@@ -252,17 +253,19 @@ class MissionManager:
             if stamp is not None and now-stamp < -p.get('clock_skew', 0.):
                 return self.stop('future_'+name)
             if stamp is None or now-stamp > p[name+'_timeout']:
+                if name == 'camera' and self.camera_fault:
+                    return self.pause(now, self.camera_fault)
                 return self.pause(now, 'stale_'+name)
         if self.points is None:
             return self.pause(now, 'invalid_scan')
-        if not self.frame_ok:
-            return self.pause(now, 'invalid_frame')
+        lane_ready = (error is not None and yaw_rate is not None
+                      and math.isfinite(error) and math.isfinite(yaw_rate))
         if self.pause_reason:
             if self.pause_since is None:
                 self.pause_since = now
             if self.phase == 'roadworks':
                 v, w = slalom(self.pose, self.pair, self.side, p)
-            elif error is not None and math.isfinite(error) and yaw_rate is not None:
+            elif lane_ready:
                 v, w = .10, yaw_rate
             else:
                 return 0., 0., 'sensor_pause'
@@ -280,9 +283,13 @@ class MissionManager:
             if now-self.ready > p['traffic_timeout']:
                 self.fault = 'traffic_timeout'
                 return self.stop(self.fault)
-            self.can_release = (not self.recovery_scans and self.green_confirmed() and self.held(.25)
-                                and error is not None and math.isfinite(error)
-                                and not blocked(self.points, p['straight_speed'], 0., 0., lap=True))
+            if self.recovery_scans:
+                self.wait_reason = 'recovering'
+            elif not lane_ready:
+                self.wait_reason = 'lost_lane'
+            elif blocked(self.points, p['straight_speed'], 0., 0., lap=True):
+                self.wait_reason = 'footprint'
+            self.can_release = (not self.wait_reason and self.green_confirmed() and self.held(.25))
             if not self.can_release or not self.release:
                 return 0., 0., 'wait_green'
             self.start = now
@@ -292,7 +299,7 @@ class MissionManager:
             self.change('brake_hold')
             self.braked_at = now
         if self.phase == 'brake_hold':
-            self.can_release = (not self.recovery_scans and self.held(1.)
+            self.can_release = (lane_ready and not self.recovery_scans and self.held(1.)
                                 and now-self.braked_at >= p['brake_hold_s'])
             if self.can_release and self.release:
                 self.change('track')
@@ -312,9 +319,10 @@ class MissionManager:
                 self.closed_at_stop = self.seen_closed >= 3
                 self.seen_open = 0
         if self.phase == 'gate_wait':
-            self.can_release = (not self.recovery_scans and self.held(p['gate_wait_s']) and self.closed_at_stop
-                                 and self.seen_open >= p['gate_frames'] and self.open_since is not None
-                                 and self.detector_stamp-self.open_since >= p['gate_open_s']-1e-8)
+            self.can_release = (lane_ready and not self.recovery_scans and self.held(p['gate_wait_s'])
+                                and self.closed_at_stop and self.seen_open >= p['gate_frames']
+                                and self.open_since is not None
+                                and self.detector_stamp-self.open_since >= p['gate_open_s']-1e-8)
             if self.can_release and self.release:
                 self.change('gate_cross')
         if self.phase == 'gate_cross' and self.travel-self.entered > 1.:
@@ -328,8 +336,8 @@ class MissionManager:
         if self.phase == 'roadworks':
             v, w = slalom(self.pose, self.pair, self.side, p)
         else:
-            if error is None or yaw_rate is None or not math.isfinite(error):
-                return self.stop('lost_lane')
+            if not lane_ready:
+                return self.pause(now, 'lost_lane')
             # Steering was calibrated at 0.10 m/s. Preserve curvature when
             # increasing cruise speed and slow down on tight bends.
             curvature = yaw_rate/.10

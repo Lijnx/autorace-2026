@@ -13,6 +13,7 @@ from ardupilot_msgs.srv import ArmMotors, ModeSwitch
 from builtin_interfaces.msg import Time
 from geometry_msgs.msg import PoseStamped, TwistStamped
 import rclpy
+from rclpy.duration import Duration
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.parameter import Parameter
@@ -71,6 +72,10 @@ class Model(Node):
             self.red = cv2.resize(red, (640, 480), interpolation=cv2.INTER_AREA).tobytes()
             image = cv2.imread('/ws/src/images/traffic_light_green.png')
             self.green = cv2.resize(image, (640, 480), interpolation=cv2.INTER_AREA).tobytes()
+            self.blank = bytes(len(self.green))
+            self.no_lane = self.green[:120*1920] + self.blank[120*1920:]
+            if scenario == 'floor_track_glitches':
+                self.green_at = time.monotonic()+9.
             self.calibration = CameraInfo(width=640, height=480,
                                           k=[203.86246, 0., 320., 0., 203.86248, 240., 0., 0., 1.])
             self.camera_info = self.create_publisher(CameraInfo, '/camera/camera_info', sensor)
@@ -178,6 +183,8 @@ class Model(Node):
         if self.fault('floor_turn_obstacle'):
             self.scan.ranges[360] = .15  # behind lidar, in the swept disk
         drop_scan = self.fault('floor_track_recover_scan') and not self.holds
+        if self.scenario == 'floor_track_glitches' and 2.5 < self.green_at-time.monotonic() < 3.4:
+            drop_scan = True
         if not drop_scan and not any(self.fault(k) for k in (
                 'stale_scan', 'wheels_stale_scan', 'floor_stale_scan', 'floor_track_scan')):
             self.scan.header.stamp = self.now()
@@ -205,7 +212,10 @@ class Model(Node):
                                        'floor_track_odom')):
             return
         p, t = PoseStamped(), TwistStamped()
-        p.header.stamp = self.now()
+        # APClock maps pose stamps by the least delayed /ap/time packet.
+        # A zero-latency synthetic pose can then arrive before its mapped
+        # stamp. Model the lower end of the /odom ages on boot 116 (22–52 ms).
+        p.header.stamp = (self.get_clock().now() - Duration(nanoseconds=22_000_000)).to_msg()
         p.header.frame_id = 'base_link'
         t.header = p.header
         p.pose.position.x = self.x
@@ -234,6 +244,21 @@ class Model(Node):
             self.frame.header.stamp = self.now()
             if hasattr(self, 'calibration'):
                 self.frame.data = self.red if time.monotonic() < self.green_at else self.green
+                if self.scenario == 'floor_track_glitches':
+                    remaining = self.green_at-time.monotonic()
+                    if 4. < remaining < 5.:
+                        return
+                    if 1. < remaining < 2. or len(self.commands) == 10:
+                        self.frame.data = self.blank
+                    if 15 <= len(self.commands) <= 16:
+                        self.frame.data = self.no_lane
+                if self.fault('floor_track_lane') and not self.holds:
+                    self.frame.data = self.no_lane
+                if self.fault('floor_track_covered') and not self.holds:
+                    self.frame.data = self.blank
+                if self.scenario == 'floor_track_offcourse':
+                    # A detailed picture, even with a light, cannot replace a lane.
+                    self.frame.data = self.no_lane
                 self.calibration.header = self.frame.header
                 self.camera_info.publish(self.calibration)
             self.image.publish(self.frame)
@@ -355,12 +380,26 @@ def check_floor(bench, model):
             'track_overspeed': ('abnormal_velocity', 'odom_jump'),
             'track_stalled': ('no_progress',),
         }
-        recovering = case in ('track_recover', 'track_recover_camera', 'track_recover_scan')
+        recovering = case in ('track_recover', 'track_recover_camera', 'track_recover_scan',
+                              'track_lane', 'track_covered')
         with TemporaryDirectory() as directory:
             params = Path(directory)/'camera.yaml'
             params.write_text('lane_follower:\n  ros__parameters:\n    camera_pitch: 0.20\n')
             with perception(bench, params) as track:
                 assert track.scan_config['speed'] == .15 and track.scan_config['start_behind_m'] == .23
+                if case == 'track_offcourse':
+                    track.scan_config['traffic_timeout'] = 3.
+                    try:
+                        bench.wrc_test('test-start', 85, Path(directory), track=track)
+                    except RuntimeError as exc:
+                        assert str(exc) == 'traffic_timeout' and track.wait_reason == 'lost_lane'
+                    else:
+                        raise AssertionError('No lane: expected a timeout before Arm')
+                    assert not model.commands and not model.arm_requests and not model.guided_count
+                    assert not (Path(directory)/'boot-85.once').exists()
+                    assert not bench.count_publishers('/cmd_vel')
+                    print('Off track: no commands, no attempt, no Guided or Arm')
+                    return
                 check_track(bench, model, case, track, directory, faults, recovering)
         return
     check_legs(bench, model, case)
@@ -374,7 +413,7 @@ def check_track(bench, model, case, track, directory, faults, recovering):
             raise
         print('Confirmed stop:', exc)
     else:
-        assert (case == 'track' or recovering) and 2.87 < model.distance < 3.03
+        assert (case in ('track', 'track_glitches') or recovering) and 2.87 < model.distance < 3.03
         assert max(model.commands) >= .29
     assert model.guided_count == (2 if recovering else 1)
     assert model.arm_requests == ([True] if case == 'track_disarm' else [True, False])

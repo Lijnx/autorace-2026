@@ -2,6 +2,7 @@
 import math
 
 from cv_bridge import CvBridge
+from lane_vision.camera_guard import picture_fault
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
@@ -86,6 +87,8 @@ class DetectorNode(Node):
                 or self.last is not None and stamp-self.last < self.period-1e-6):
             return
         try:
+            if picture_fault(msg):
+                return
             image = self.bridge.imgmsg_to_cv2(msg, 'bgr8')
             results, debug, _ = self.backend.predict(image)
             if not -self.skew <= self.now()-stamp <= self.timeout:

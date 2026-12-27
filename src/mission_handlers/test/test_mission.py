@@ -23,7 +23,6 @@ def race():
     m.odom(1.1, (0., 0., 0.), 0., 0.)
     m.odom(1.25, (0., 0., 0.), 0., 0.)
     m.image_stamp = m.scan_stamp = 1.25
-    m.frame_ok = True
     m.points = np.empty((0, 2))
     return m
 
@@ -96,7 +95,7 @@ def test_gate_requires_closed_then_fresh_open_after_stop(race):
     assert line_distance(road, (136, 176), 200) == pytest.approx(.335)
     for t in (1., 1.1, 1.2):
         race.detections(t, {'barrier_closed'})
-        race.image(t, road, SimpleNamespace(road=road), SimpleNamespace(origin=(136, 176), SCALE=200))
+        race.image(t, SimpleNamespace(road=road), SimpleNamespace(origin=(136, 176), SCALE=200))
     assert cmd(race)[2] == 'to_gate'
     race.travel += .17
     assert .04 < cmd(race)[0] < .12
@@ -216,3 +215,51 @@ def test_closed_without_open_never_resumes(race):
         race.detections(t, {'barrier_open', 'barrier_closed'})
     assert cmd(race) == (0., 0., 'gate_wait')
     assert not race.can_release
+
+
+def test_lost_lane_needs_reacquisition_and_hold(race):
+    race.start = 1.
+    race.change('track')
+    race.detections(1.25, set())
+    race.resume_sensors = False
+    assert race.command(1.25, None, None, math.inf) == (0., 0., 'sensor_pause')
+    assert race.pause_reason == 'lost_lane' and not race.fault
+    scan = SimpleNamespace(ranges=np.full(720, 2.), angle_min=-math.pi,
+                           angle_increment=math.pi/360, range_min=.05, range_max=16.)
+    for t in (1.35, 1.45, 1.55):
+        race.odom(t, (0., 0., 0.), 0., 0.)
+        race.scan(t, scan)
+        race.image_stamp = t
+        race.detections(t, set())
+        assert race.command(t, None, None, math.inf) == (0., 0., 'sensor_pause')
+        assert not race.can_release
+    assert cmd(race, 1.56) == (0., 0., 'sensor_pause') and not race.can_release
+    race.odom(1.65, (0., 0., 0.), 0., 0.)
+    assert cmd(race, 1.65) == (0., 0., 'sensor_pause') and race.can_release
+    race.resume_sensors = True
+    assert cmd(race, 1.67)[0] > 0
+
+
+def test_blank_frame_does_not_refresh_camera(race):
+    race.start = 1.
+    race.change('track')
+    race.camera_fault = 'camera_covered'
+    for t in (1.4, 1.55, 1.64, 1.66):
+        race.scan_stamp = race.odom_stamp = t
+        race.detections(t, set())
+        result = cmd(race, t)
+        if t < 1.65:
+            assert result[0] > 0
+    assert result == (0., 0., 'sensor_pause')
+    assert race.pause_reason == 'camera_covered'
+
+
+def test_no_release_from_planned_stop_without_target(race):
+    race.start = .1
+    race.change('brake_hold')
+    race.stationary = race.braked_at = .1
+    race.scan_stamp = race.image_stamp = race.odom_stamp = 2.
+    race.detections(2., set())
+    assert race.command(2., None, None, math.inf) == (0., 0., 'brake_hold')
+    assert not race.can_release
+    assert cmd(race, 2.01)[2] == 'track'

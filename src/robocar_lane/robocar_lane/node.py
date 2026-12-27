@@ -8,6 +8,7 @@ from ament_index_python.packages import get_package_share_directory
 import cv2
 from cv_bridge import CvBridge, CvBridgeError
 from geometry_msgs.msg import TwistStamped
+from lane_vision.camera_guard import picture_fault
 from nav_msgs.msg import Odometry
 from rcl_interfaces.msg import ParameterDescriptor
 import rclpy
@@ -82,7 +83,9 @@ class LaneFollower(Node):
         self.calibration = self.detector = None
         self.image_stamp = self.scan_stamp = None
         self.error = self.distance = self.state = None
-        self.single_since = None
+        self.target_stamp = None
+        self.target_phase = None
+        self.target_visible = False
         self.blocked = False
         self.yaw_rate = None
 
@@ -151,29 +154,33 @@ class LaneFollower(Node):
             self.image_stamp = stamp
             self.error = self.yaw_rate = None
         if (self.detector is None or self.calibration[:2] != (msg.width, msg.height)
-                or now - stamp > self.p['camera_timeout']):
+                or now - stamp > self.p['camera_timeout']
+                or (self.race and stamp-now > self.p['clock_skew'])):
             return
         try:
+            if self.race:
+                self.race.camera_fault = picture_fault(msg)
+                if self.race.camera_fault:
+                    self.target_visible = False
+                    return
             bgr = self.bridge.imgmsg_to_cv2(msg, 'bgr8')
             at_finish = self.race is not None and self.race.phase in ('finish', 'cross_line')
             lane = self.detector.detect(bgr, finish=at_finish)
             if self.race:
-                self.race.image(stamp, bgr, lane, self.detector)
+                self.race.image(stamp, lane, self.detector)
                 self.image_stamp = stamp
-                self.yaw_rate = None
+                self.target_visible = lane.error is not None
+                if self.target_visible:
+                    self.target_stamp = stamp
+                    self.target_phase = self.race.phase
+                    self.yaw_rate = None
         except (CvBridgeError, cv2.error, ValueError) as exc:
             self.get_logger().error(str(exc), throttle_duration_sec=2.0)
             return
-        self.error = lane.error
-        if self.p.get('single_tape_timeout_s') and self.race.start is not None:
-            if lane.yellow.any() and lane.white.any():
-                self.single_since = None
-            elif self.single_since is None:
-                self.single_since = stamp
-            elif stamp-self.single_since > self.p['single_tape_timeout_s']:
-                self.error = None
-        if self.error is not None:
-            self.error_pub.publish(Float32(data=self.error))
+        if not self.race or self.target_visible:
+            self.error = lane.error
+        if lane.error is not None:
+            self.error_pub.publish(Float32(data=lane.error))
         if self.debug_pub.get_subscription_count():
             debug = self.bridge.cv2_to_imgmsg(self.detector.debug(bgr, lane), 'bgr8')
             debug.header = msg.header
@@ -218,10 +225,18 @@ class LaneFollower(Node):
                     self.race.stop(self.supervisor.pause_reason)
                 if self.count_publishers('/perception/detections') > 1:
                     self.race.fault = 'detector_conflict'
+            # A missed observation cannot extend the lifetime of a steering
+            # target. Only bridge gaps during continuous travel on this leg.
+            if (self.target_stamp is None or now-self.target_stamp > self.p['camera_timeout']
+                    or (not self.target_visible and (
+                        self.target_phase != self.race.phase or self.race.pause_reason
+                        or self.race.phase in ('wait_green', 'brake_hold', 'gate_wait')))):
+                self.error = self.yaw_rate = None
             if self.error is not None and self.yaw_rate is None:
-                self.yaw_rate = self.steering.update(self.error, self.image_stamp)
+                self.yaw_rate = self.steering.update(self.error, self.target_stamp)
             v, w, state = self.race.command(now, self.error, self.yaw_rate, self.distance)
             if self.supervisor:
+                self.supervisor.wait_reason = self.race.wait_reason
                 self.supervisor.observe(now, state, self.race.can_release, v, w)
             if (self.cmd_pub and self.race.start is not None and self.race.phase != 'done'
                     and self.count_publishers('/cmd_vel') != 1):
@@ -230,7 +245,8 @@ class LaneFollower(Node):
             if state != self.state:
                 stamps = (self.race.image_stamp, self.race.scan_stamp, self.race.odom_stamp)
                 ages = [round(now-t, 3) if t is not None else None for t in stamps]
-                self.get_logger().info(f'{state} s={self.race.travel:.3f} t={now:.3f} ages={ages}')
+                if not self.supervisor or self.race.start is not None:
+                    self.get_logger().info(f'{state} s={self.race.travel:.3f} t={now:.3f} ages={ages}')
                 if state == 'sensor_pause':
                     self.get_logger().warning(f'Ожидание данных: {self.race.pause_reason}')
                 self.state = state

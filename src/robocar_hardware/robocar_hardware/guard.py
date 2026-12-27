@@ -74,7 +74,20 @@ def turn_clearance(scan, cfg):
     return ''
 
 
+def odom_error(now_ns, odom, p):
+    if odom is None or not 0 <= age(now_ns, odom) <= p['odom_timeout_s']:
+        return 'stale_odom'
+    if odom.header.frame_id != 'odom' or odom.child_frame_id != 'base_footprint':
+        return 'invalid_odom_frame'
+    twist = odom.twist.twist
+    if not all(math.isfinite(x) for x in (twist.linear.x, twist.linear.y, twist.angular.z)):
+        return 'invalid_odom_velocity'
+    return ''
+
+
 def sensor_error(now_ns, scan, odom, p, *, on_stand=False, wheels_free=False, lap=False):
+    if lap and (error := odom_error(now_ns, odom, p)):
+        return error
     if scan is None or not 0 <= age(now_ns, scan) <= p['scan_timeout_s']:
         return 'stale_scan'
     if scan.header.frame_id != 'laser_frame':
@@ -87,14 +100,7 @@ def sensor_error(now_ns, scan, odom, p, *, on_stand=False, wheels_free=False, la
         if (footprint_blocked(scan, p['laser_yaw_rad']) if on_stand
                 else distance < p['clearance_m']):
             return 'obstacle'
-    if odom is None or not 0 <= age(now_ns, odom) <= p['odom_timeout_s']:
-        return 'stale_odom'
-    if odom.header.frame_id != 'odom' or odom.child_frame_id != 'base_footprint':
-        return 'invalid_odom_frame'
-    twist = odom.twist.twist
-    if not all(math.isfinite(x) for x in (twist.linear.x, twist.linear.y, twist.angular.z)):
-        return 'invalid_odom_velocity'
-    return ''
+    return '' if lap else odom_error(now_ns, odom, p)
 
 
 def rover_error(status):

@@ -21,6 +21,26 @@ from .guard import age, camera_error, rover_error
 from .meter import stationary
 
 
+WAITING = {
+    'invalid_scan': 'некорректный скан C1',
+    'stale_scan': 'нет свежих сканов C1',
+    'stale_camera': 'нет свежего изображения',
+    'camera_covered': 'в кадре мало деталей, проверьте объектив и освещение',
+    'incomplete_frame': 'неполный кадр',
+    'stale_detector': 'нет свежих данных детектора',
+    'lost_lane': 'не вижу полосу',
+    'footprint': 'путь занят',
+    'recovering': 'проверяю новые сканы',
+}
+
+
+def valid_lap_velocity(row):
+    # The straight bench trial's lateral limit rejects real turns (to_bumps,
+    # run-20261225-124207). Bound the full planar speed throughout a lap.
+    return (math.hypot(row.vx_m_s, row.vy_m_s) <= .45 and row.vx_m_s >= -.02
+            and abs(row.wz_rad_s) <= 1.2)
+
+
 class Track:
     """Exchange immutable, time-stamped decisions with the perception thread."""
 
@@ -30,6 +50,7 @@ class Track:
         self.pause_request = Event()
         self.pause_reason = 'invalid_scan'
         self.red_confirmed = False
+        self.wait_reason = None
         self.scan_config = {}
         self.filter_c1_outliers = os.environ.get('ROBOCAR_C1_FILTER') == 'isolated'
 
@@ -57,16 +78,25 @@ class Track:
         print('Hold/Disarmed. Ожидание красного сигнала.', flush=True)
         deadline = time.monotonic() + self.scan_config.get('traffic_timeout', 300.)
         announced = False
+        report_at = time.monotonic() + .5
         while time.monotonic() < deadline:
-            check()
+            pending = check()
             stamp, state, ready, v, w = self.decision(bench)
-            # Before Arm wait for a new scan; in motion a zero and Hold are required.
-            if state == 'invalid_scan' and not ready and v == w == 0:
+            if v or w or (state != 'wait_green' and (state not in WAITING or ready)):
+                raise RuntimeError(state)
+            reason = pending or (state if state != 'wait_green' else self.wait_reason)
+            if not reason and (len(set(bench.camera_times[-3:])) < 3
+                               or len(set(bench.scan_times[-3:])) < 3):
+                reason = 'recovering'
+            if not reason and not self.clear(bench):
+                reason = 'invalid_scan' if self.points(bench) is None else 'footprint'
+            if reason:
+                if time.monotonic() >= report_at:
+                    print(f'Hold/Disarmed: {WAITING[reason]}. Жду восстановления.', flush=True)
+                    report_at = time.monotonic()+5.
                 rclpy.spin_once(bench, timeout_sec=.04)
                 continue
-            if state != 'wait_green':
-                raise RuntimeError(state)
-            if not announced and self.red_confirmed and self.clear(bench):
+            if not announced and self.red_confirmed:
                 print('Красный подтверждён. Ожидание зелёного сигнала.', flush=True)
                 announced = True
             if ready:
@@ -158,8 +188,8 @@ class Track:
                 bench.floor_graph()
             stamp, state, _, v, w = self.decision(bench)
             now = time.monotonic()
-            if stamp-self.start > 600:
-                raise RuntimeError('track_timeout')
+            if stamp-self.start > self.scan_config.get('max_duration_s', 600.):
+                raise RuntimeError('race_timeout')
             if state in (expected, 'sensor_pause') and v == w == 0 and guard.started:
                 return state
             if not v:
@@ -210,8 +240,7 @@ class Track:
                 self.pause_reason = 'stale_'+sensor
                 return None
         row = bench.row(odom)
-        if (math.hypot(row.vx_m_s, row.vy_m_s) > .45 or abs(row.vy_m_s) > .04
-                or row.vx_m_s < -.02 or abs(row.wz_rad_s) > 1.2):
+        if not valid_lap_velocity(row):
             raise RuntimeError('abnormal_velocity')
         # Independent check on the latest scan, also during the slalom.
         points = self.points(bench)

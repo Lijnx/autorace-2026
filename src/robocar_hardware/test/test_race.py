@@ -8,9 +8,19 @@ import yaml
 
 from robocar_hardware import race
 from robocar_hardware.odometry import Sample
+from robocar_hardware.track import Track, valid_lap_velocity
 
 
 CFG = yaml.safe_load((Path(__file__).resolve().parents[1] / 'config/bench.yaml').read_text())
+
+
+def test_real_turn_and_abnormal_lap_velocities():
+    # /odom, to_bumps, run-20261225-124207; forward command 0.15 m/s.
+    row = Sample(0, 0, 0., 0., 0., .152175646, -.057286054, .109765030, .1)
+    assert valid_lap_velocity(row)
+    for change in (dict(vx_m_s=-.021), dict(wz_rad_s=1.201), dict(vy_m_s=math.nan),
+                   dict(vx_m_s=.449), dict(vy_m_s=-21.91)):
+        assert not valid_lap_velocity(replace(row, **change))
 
 
 @pytest.mark.parametrize('bad', [None, True, 0, -1, 115.5, math.nan, math.inf, '116'])
@@ -63,3 +73,24 @@ def test_sensor_timestamps():
     for stamps in ([], [1, 2], [1, 1, 3], [3, 2, 1], [1, 2, 500000000]):
         with pytest.raises(RuntimeError):
             race.sensor_rate('C1', stamps, 0)
+
+
+def test_wait_recovers_before_arm(monkeypatch):
+    track = Track()
+    bench = Mock(camera_times=[1, 2, 3], scan_times=[1, 2, 3])
+    track.clear = Mock(return_value=True)
+    faults = ['camera_covered', 'stale_camera', 'stale_detector', 'invalid_scan', 'stale_scan']
+    track.decision = Mock(side_effect=[(1., state, False, 0., 0.) for state in faults]
+                          + [(2., 'wait_green', True, 0., 0.)])
+    monkeypatch.setattr(race.rclpy, 'spin_once', Mock())
+    check = Mock(return_value='')
+    track.wait_green(bench, check)
+    assert track.start == 2. and check.call_count == len(faults)+1
+
+
+@pytest.mark.parametrize('state', ['stale_odom', 'emergency_stop', 'detector_conflict', 'future_scan'])
+def test_no_retry_of_hard_faults(state):
+    track = Track()
+    track.decision = Mock(return_value=(1., state, False, 0., 0.))
+    with pytest.raises(RuntimeError, match=state):
+        track.wait_green(Mock(), lambda: '')
