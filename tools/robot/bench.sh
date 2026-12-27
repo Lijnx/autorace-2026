@@ -17,7 +17,7 @@ uart() {
 camera=false
 verified=false
 case "$mode $*" in
-  'prepare-race '|'race ') ;;
+  'prepare-race '|'race '|'race --parking') ;;
   'start '*)
     for arg in "$@"; do
       case "$arg" in
@@ -135,7 +135,7 @@ if [[ $mode == race ]]; then
   [[ -t 0 && -t 1 ]] || fail 'Для старта нужен терминал оператора.'
   attempts=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/wrc-attempts"}}{{.Source}}{{end}}{{end}}' "$id")
   [[ -n $attempts && "$attempts" -ef local/wrc-attempts ]] || fail 'Сменился каталог попыток.'
-  exec docker exec -it "$id" robot-entrypoint python3 -Bu -m robocar_hardware.race race "$ROS_DOMAIN_ID"
+  exec docker exec -it "$id" robot-entrypoint python3 -Bu -m robocar_hardware.race race "$ROS_DOMAIN_ID" "$@"
 fi
 if [[ $mode == measure ]]; then
   cmd=(docker exec "$id" robot-entrypoint python3 -m robocar_hardware.measure "$ROS_DOMAIN_ID")

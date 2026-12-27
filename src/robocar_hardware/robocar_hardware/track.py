@@ -34,10 +34,17 @@ WAITING = {
 }
 
 
-def valid_lap_velocity(row):
+PIVOTS = ('park_survey', 'park_align', 'park_turn', 'park_exit')
+
+
+def valid_lap_velocity(row, *, reverse=False, pivot=False):
     # The straight bench trial's lateral limit rejects real turns (to_bumps,
     # run-20261225-124207). Bound the full planar speed throughout a lap.
-    return (math.hypot(row.vx_m_s, row.vy_m_s) <= .45 and row.vx_m_s >= -.02
+    # In-place turns in both surveys reached -0.044 m/s at zero linear command.
+    # Keep the bench turn allowance separate from commanded reverse travel.
+    minimum = -.15 if reverse else (-.07 if pivot else -.02)
+    return (math.hypot(row.vx_m_s, row.vy_m_s) <= .45
+            and row.vx_m_s >= minimum
             and abs(row.wz_rad_s) <= 1.2)
 
 
@@ -52,6 +59,8 @@ class Track:
         self.red_confirmed = False
         self.wait_reason = None
         self.scan_config = {}
+        self.parking_skipped = False
+        self.last_reverse = -math.inf
         self.filter_c1_outliers = os.environ.get('ROBOCAR_C1_FILTER') == 'isolated'
 
     def observe(self, stamp, state, ready, speed, yaw_rate):
@@ -71,8 +80,17 @@ class Track:
             'laser_yaw': bench.cfg['laser_yaw_rad'], 'filter_c1_outliers': self.filter_c1_outliers})
 
     def clear(self, bench):
+        leaving = self.latest and self.latest[1] == 'park_hold'
+        if leaving and self.rear_blind(bench):
+            return False
         pts = self.points(bench)
-        return pts is not None and not blocked(pts, 0., 0., 0., lap=True)
+        speed = -self.scan_config['parking_speed'] if leaving else 0.
+        return pts is not None and not blocked(pts, speed, 0., 0., lap=True)
+
+    def rear_blind(self, bench):
+        params = dict(self.scan_config, laser_yaw=bench.cfg['laser_yaw_rad'],
+                      filter_c1_outliers=self.filter_c1_outliers)
+        return bool(scan_quality(bench.last['/scan'], params, reverse=True)[0])
 
     def wait_green(self, bench, check):
         print('Hold/Disarmed. Ожидание красного сигнала.', flush=True)
@@ -113,6 +131,8 @@ class Track:
     def drive(self, bench, publisher, select_mode, action):
         # A zero ends a Guided session. Only resume after a verified Hold.
         stops = ('brake_hold',) if action == 'test-start' else ('brake_hold', 'gate_wait', 'done')
+        if action == 'test-track' and self.scan_config.get('parking'):
+            stops = ('brake_hold', 'park_select', 'park_hold', 'gate_wait', 'done')
         previous = 'wait_green'
         self.anchor = None
         index = 0
@@ -151,6 +171,10 @@ class Track:
                               and 0 <= age(bench.now(), bench.last['/odom']) <= .35):
                 raise RuntimeError('stop_unconfirmed')
             previous = result
+            if expected == 'park_hold' and result == 'gate_wait' and self.parking_skipped:
+                index += 2
+                self.anchor = None
+                continue
             if result == expected:
                 index += 1
                 self.anchor = None
@@ -175,7 +199,8 @@ class Track:
             raise RuntimeError('no_progress')
 
     def segment(self, bench, publisher, previous, expected):
-        guard = CommandGuard(.25, .04, .30)
+        parking = self.scan_config.get('parking', False)
+        guard = CommandGuard(.25, .04, .30, parking=parking)
         started = time.monotonic()
         last_send = None
         if self.anchor is None:
@@ -190,9 +215,11 @@ class Track:
             now = time.monotonic()
             if stamp-self.start > self.scan_config.get('max_duration_s', 600.):
                 raise RuntimeError('race_timeout')
-            if state in (expected, 'sensor_pause') and v == w == 0 and guard.started:
+            skipped = (expected == 'park_hold' and self.parking_skipped and state == 'gate_wait')
+            if (state in (expected, 'sensor_pause') or skipped) and v == w == 0 and guard.started:
                 return state
-            if not v:
+            turning = parking and state in PIVOTS
+            if not v and not (turning and w):
                 # The acceleration ramp starts at t=0. Do not send this
                 # initial sample: runtime interprets a zero as a Hold request.
                 ramp_start = previous == 'wait_green' and state == 'accelerate'
@@ -202,8 +229,10 @@ class Track:
                 raise RuntimeError(f'Защитный останов: {state}')
             guard.update(stamp, v, w, bench.now()*1e-9)
             speed, rate, result = guard.output(bench.now()*1e-9)
-            if result != 'RAW_CMD' or speed <= 0:
+            if result != 'RAW_CMD':
                 raise RuntimeError(result)
+            if (speed < 0) != (state == 'park_reverse'):
+                raise RuntimeError('invalid_drive_direction')
             self.allowed = None
             row = self.check_motion(bench, speed, rate, started, state)
             if row is None:
@@ -220,6 +249,8 @@ class Track:
                     raise RuntimeError(f'command_gap: {elapsed:.3f} s')
                 last_send = time.monotonic()
                 bench.send(publisher, speed, rate)
+                if speed < 0:
+                    self.last_reverse = last_send
             rclpy.spin_once(bench, timeout_sec=.01)
 
     def check_motion(self, bench, speed, rate, started, state):
@@ -240,13 +271,19 @@ class Track:
                 self.pause_reason = 'stale_'+sensor
                 return None
         row = bench.row(odom)
-        if not valid_lap_velocity(row):
+        # A filtered velocity and runtime ramp can outlast the final reverse command.
+        reverse = state == 'park_reverse' or (
+            state == 'park_exit' and time.monotonic()-self.last_reverse < .6)
+        turning = self.scan_config.get('parking') and state in PIVOTS and speed == 0.
+        if (not valid_lap_velocity(row, reverse=reverse, pivot=turning)
+                or (state == 'park_reverse' and row.vx_m_s > .02)):
             raise RuntimeError('abnormal_velocity')
         # Independent check on the latest scan, also during the slalom.
         points = self.points(bench)
-        if points is None:
+        if points is None or (state in ('park_reverse', 'park_exit') and self.rear_blind(bench)):
             self.pause_reason = 'invalid_scan'
-            reason, share, gap = scan_quality(scan, self.scan_config)
+            reason, share, gap = scan_quality(scan, self.scan_config, reverse=state in (
+                'park_reverse', 'park_exit'))
             print(f'C1: {reason}, usable={share:.1%}, blind={math.degrees(gap):.1f}°', flush=True)
             return None
         if blocked(points, speed, rate, 0., lap=True, slalom=state == 'roadworks'):
@@ -254,14 +291,17 @@ class Track:
         feedback = bench.last.get('/ap/cmd_vel')
         if time.monotonic()-bench.received.get('/ap/cmd_vel', started) > .35:
             raise RuntimeError('missing_drive_feedback')
-        if feedback is not None and not (0 < feedback.twist.linear.x <= .30
-                                         and abs(feedback.twist.angular.z) <= .30):
-            raise RuntimeError('unexpected_drive_feedback')
+        if feedback is not None:
+            v, w = feedback.twist.linear.x, feedback.twist.angular.z
+            pivot = self.scan_config.get('parking') and state.startswith('park_') and v == 0 and w != 0
+            forward = 0 < v <= .30 and not reverse
+            if not ((forward or pivot or (reverse and -.10 <= v < 0)) and abs(w) <= .30):
+                raise RuntimeError('unexpected_drive_feedback')
         return row
 
 
 @contextmanager
-def perception(bench: Bench, params=Path('/lane.yaml')):
+def perception(bench: Bench, params=Path('/lane.yaml'), *, parking=False):
     if not params.is_file():
         raise RuntimeError('Нужна калибровка полосы /lane.yaml')
     if bench.count_publishers('/perception/detections') or bench.count_publishers('/cmd_vel'):
@@ -269,8 +309,12 @@ def perception(bench: Bench, params=Path('/lane.yaml')):
     cv2.setNumThreads(1)
     track = Track()
     lane = LaneFollower(supervisor=track, cli_args=['--ros-args', '--params-file', str(params)],
-                        parameter_overrides=[Parameter('race', value=True)])
+                         parameter_overrides=[Parameter('race', value=True),
+                                              Parameter('parking', value=parking)])
     track.scan_config = lane.race.p.copy()
+    if track.scan_config['parking'] != parking:
+        lane.destroy_node()
+        raise RuntimeError('Профиль парковки не совпадает с подтверждением')
     if track.filter_c1_outliers:
         lane.race.p['filter_c1_outliers'] = True
         print('C1: фильтрация одиночных выбросов ниже range_min активна.', flush=True)

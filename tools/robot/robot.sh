@@ -7,9 +7,12 @@ image=${ROBOT_IMAGE:-autorace-robot:lyrical}
 mode=${1:-help}
 case "$mode" in
   prepare-race|race)
-    if [[ $# != 1 ]]; then echo "Использование: robot $mode" >&2; exit 2; fi
+    if [[ $# != 1 && ! ($mode == race && $# == 2 && $2 == --parking) ]]; then
+      echo 'Использование: robot prepare-race или robot race [--parking]' >&2
+      exit 2
+    fi
     export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-23}
-    exec bash tools/robot/bench.sh autorace-robot:lap "$mode"
+    exec bash tools/robot/bench.sh autorace-robot:lap "$@"
     ;;
   fetch-npu)
     mkdir -p local

@@ -4,7 +4,10 @@ import math
 import cv2
 import numpy as np
 
-from lidar_perception.roadworks import absolute, block_pair, blocked, refine, relative, scan_points, slalom
+from lidar_perception.roadworks import (
+    absolute, block_pair, blocked, refine, relative, scan_points, scan_quality, slalom,
+)
+from ..parking.station import Parking
 from ..barrier.barrier_handler import barrier_state
 from ..finish.finish_handler import finish_distance
 from ..traffic_light.traffic_light_handler import light_state
@@ -12,7 +15,8 @@ from ..stop_line.stop_line_handler import line_distance
 
 
 RECOVERABLE = {'invalid_scan', 'stale_scan', 'stale_camera', 'stale_detector', 'stale_odom',
-               'incomplete_frame', 'camera_covered', 'lost_lane'}
+               'incomplete_frame', 'camera_covered', 'lost_lane', 'stale_imu'}
+HOLDS = ('brake_hold', 'gate_wait', 'park_select', 'park_hold')
 
 
 class MissionManager:
@@ -47,6 +51,10 @@ class MissionManager:
         self.resume_sensors = not p.get('require_red', False)
         self.pause_since = None
         self.braked_at = None
+        self.parking = Parking(p) if p.get('parking') else None
+        self.heading_ready = False
+        self.rear_clear = False
+        self.gate_after, self.gate_limit = p['gate_after_m'], p['gate_limit_m']
 
     def detections(self, stamp, labels):
         if self.detector_stamp is not None:
@@ -109,7 +117,9 @@ class MissionManager:
             self.can_release = False
             if self.start is None:
                 return 0., 0., reason
-            if self.phase in ('brake_hold', 'gate_wait'):
+            if self.parking:
+                self.parking.reset_observations()
+            if self.phase in HOLDS:
                 return 0., 0., self.phase
             self.pause_reason = reason
             return 0., 0., 'sensor_pause'
@@ -117,7 +127,7 @@ class MissionManager:
             self.fault = self.fault or reason
         return 0., 0., self.fault or reason
 
-    def odom(self, stamp, pose, velocity, spin):
+    def odom(self, stamp, pose, velocity, spin, heading=None):
         if not all(map(math.isfinite, (*pose, velocity, spin, stamp))):
             self.stop('invalid_odom')
             self.odom_stamp = None
@@ -139,11 +149,16 @@ class MissionManager:
                 if self.travel > self.p['max_travel_m']:
                     self.stop('distance_limit')
         self.odom_stamp, self.pose, self.velocity, self.spin = stamp, pose, velocity, spin
+        if self.parking and self.p.get('parking_imu') and (
+                self.phase == 'to_parking' or self.phase.startswith('park_')):
+            self.heading_ready = heading is not None and math.isfinite(heading)
+            if self.heading_ready and self.parking.origin is not None:
+                self.parking.update_heading(pose, heading)
         if abs(velocity) > .005 or abs(spin) > .025:
             self.stationary = None
         elif self.stationary is None:
             self.stationary = stamp
-        if self.phase in ('gate_wait', 'brake_hold'):
+        if self.phase in HOLDS:
             if self.hold_pose is None and self.held(.25):
                 self.hold_pose = pose
             if self.hold_pose is not None:
@@ -155,6 +170,10 @@ class MissionManager:
         if self.scan_stamp is not None and stamp <= self.scan_stamp:
             return
         self.points = scan_points(scan, self.p)
+        if self.parking and self.phase.startswith('park_'):
+            self.rear_clear = not scan_quality(scan, self.p, reverse=True)[0]
+            if self.phase in ('park_reverse', 'park_exit', 'park_hold') and not self.rear_clear:
+                self.points = None
         self.scan_stamp = stamp
         if self.points is None or self.pose is None:
             self.stop('invalid_scan')
@@ -164,6 +183,8 @@ class MissionManager:
             self.green_after = stamp
         if self.pause_reason:
             return
+        if self.phase == 'park_select' and self.held(.20):
+            self.parking.scan(self.pose, self.points)
         if self.phase == 'roadworks':
             self.pair = refine(self.points, self.pose, self.pair, self.side, self.p)
         if self.phase == 'track' and self.travel >= self.p['roadworks_after_m']:
@@ -182,7 +203,7 @@ class MissionManager:
             if self.pair_count >= 3:
                 self.change('roadworks')
 
-    def image(self, stamp, lane, detector):
+    def image(self, stamp, lane, detector, bgr=None):
         if self.image_stamp is not None and stamp-self.image_stamp > self.p['camera_timeout']:
             self.stop('stale_camera')
             self.green = 0
@@ -209,7 +230,12 @@ class MissionManager:
                     self.zone.clear()
             else:
                 self.zone.clear()
-        if self.phase == 'to_gate' and self.travel-self.entered > self.p['gate_after_m']:
+        if self.phase == 'to_parking' and self.travel-self.entered >= self.p['parking_after_m']:
+            if not self.pause_reason and self.pose is not None and self.parking.origin is None:
+                self.parking.approach(self.pose, lane.white, detector)
+        if self.phase == 'park_select' and self.held(.20) and bgr is not None:
+            self.parking.image(self.pose, lane.road, bgr, detector)
+        if self.phase == 'to_gate' and self.travel-self.entered > self.gate_after:
             distance = line_distance(lane.road, detector.origin, detector.SCALE)
             if distance is not None and .18 < distance < .70 and self.line_count < 3:
                 target = self.travel + distance
@@ -258,6 +284,8 @@ class MissionManager:
                 return self.pause(now, 'stale_'+name)
         if self.points is None:
             return self.pause(now, 'invalid_scan')
+        if (p.get('parking_imu') and self.phase.startswith('park_') and not self.heading_ready):
+            return self.pause(now, 'stale_imu')
         lane_ready = (error is not None and yaw_rate is not None
                       and math.isfinite(error) and math.isfinite(yaw_rate))
         if self.pause_reason:
@@ -265,6 +293,10 @@ class MissionManager:
                 self.pause_since = now
             if self.phase == 'roadworks':
                 v, w = slalom(self.pose, self.pair, self.side, p)
+            elif self.phase.startswith('park_'):
+                next_phase, v, w = self.parking.motion(self.phase, self.pose, lane_ready)
+                if next_phase in ('lost_lane', 'off_path') or (v < 0 and not self.rear_clear):
+                    return 0., 0., 'sensor_pause'
             elif lane_ready:
                 v, w = .10, yaw_rate
             else:
@@ -308,9 +340,37 @@ class MissionManager:
             if abs(y) > .16 or abs(yaw) > .78:
                 return self.stop('off_path')
             if x > 2*p['block_pitch_m']+.23:
-                self.change('to_gate')
+                self.change('to_parking' if self.parking else 'to_gate')
+        if self.phase == 'to_parking':
+            if self.parking.origin is not None:
+                self.change('park_survey')
+                if p.get('parking_imu') and not self.heading_ready:
+                    return self.pause(now, 'stale_imu')
+            elif self.travel-self.entered > p['parking_limit_m']:
+                return self.stop('missing_parking')
+        if self.phase in ('park_select', 'park_hold'):
+            selecting = self.phase == 'park_select'
+            self.can_release = (not self.recovery_scans and
+                                (self.held(.35) and self.parking.select(now) if selecting
+                                 else self.held(p['parking_hold_s']) and self.rear_clear))
+            if not self.can_release or not self.release:
+                return 0., 0., self.phase
+            self.change('park_align' if selecting else 'park_reverse')
+        if self.phase.startswith('park_'):
+            phase, v, w = self.parking.motion(self.phase, self.pose, lane_ready)
+            if phase == 'lost_lane':
+                return self.pause(now, phase)
+            if phase == 'off_path':
+                return self.stop(phase)
+            if phase != self.phase:
+                self.change(phase)
+            if phase in HOLDS:
+                return 0., 0., phase
+            if phase == 'to_gate':
+                self.gate_after = p['parking_gate_after_m']
+                self.gate_limit = p['parking_gate_limit_m']
         if self.phase == 'to_gate':
-            if self.travel-self.entered > p['gate_limit_m']:
+            if self.travel-self.entered > self.gate_limit:
                 return self.stop('missing_stop_line')
             if (self.line_count >= 3 and
                     self.line_target-self.travel <= p['gate_stop_m'] + p['stop_tolerance_m']):
@@ -335,7 +395,7 @@ class MissionManager:
             return 0., 0., self.phase
         if self.phase == 'roadworks':
             v, w = slalom(self.pose, self.pair, self.side, p)
-        else:
+        elif not self.phase.startswith('park_'):
             if not lane_ready:
                 return self.pause(now, 'lost_lane')
             # Steering was calibrated at 0.10 m/s. Preserve curvature when
@@ -350,14 +410,15 @@ class MissionManager:
                 limit = self.ramp_speed
             elif self.phase == 'track' and self.travel >= p['roadworks_after_m']:
                 limit = p['roadworks_speed']
-            elif self.phase == 'to_gate' and self.travel-self.entered >= p['gate_after_m']:
+            elif self.phase == 'to_gate' and self.travel-self.entered >= self.gate_after:
                 limit = p['gate_approach_speed']
                 if self.line_count >= 3:
                     remaining = self.line_target-self.travel-p['gate_stop_m']
                     limit = min(limit, max(.04, 1.8*remaining))
             v = min(limit, p['max_yaw_rate']/max(.01, abs(curvature)))
             w = curvature*v
-        if not math.isfinite(v+w) or not 0 <= v <= .300001 or abs(w) > .300001:
+        minimum = -.10 if self.phase == 'park_reverse' and self.rear_clear else 0.
+        if not math.isfinite(v+w) or not minimum <= v <= .300001 or abs(w) > .300001:
             return self.stop('invalid_command')
         if blocked(self.points, v, w, 0., lap=True, slalom=self.phase == 'roadworks'):
             return self.stop('footprint')

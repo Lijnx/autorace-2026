@@ -1,4 +1,5 @@
 """Verify the race watchdog inside a dedicated, network-isolated Gazebo container."""
+import argparse
 import os
 from pathlib import Path
 import signal
@@ -21,25 +22,30 @@ def prepare():
         except RuntimeError as exc:
             if attempt == 2 or 'timed out' not in str(exc):
                 raise
-    result = subprocess.run([
-        'gz', 'service', '-s', '/world/autorace_2026/set_pose/blocking',
-        '--reqtype', 'gz.msgs.Pose', '--reptype', 'gz.msgs.Boolean', '--timeout', '10000',
-        '--req', 'name:"robocar",position:{x:-1.42,y:-1.74,z:0.00005},orientation:{w:1}',
-    ], check=True, capture_output=True, text=True)
-    if 'data: true' not in result.stdout:
+    for attempt in range(3):
+        result = subprocess.run([
+            'gz', 'service', '-s', '/world/autorace_2026/set_pose/blocking',
+            '--reqtype', 'gz.msgs.Pose', '--reptype', 'gz.msgs.Boolean', '--timeout', '10000',
+            '--req', 'name:"robocar",position:{x:-1.42,y:-1.74,z:0.00005},orientation:{w:1}',
+        ], capture_output=True, text=True)
+        if result.returncode == 0 and 'data: true' in result.stdout:
+            return
+        if attempt < 2 and 'timed out' in result.stderr:
+            continue
         raise RuntimeError(f'Cannot reset Gazebo pose: {result.stderr}')
 
 
-def exercise(node, mode, commands, states, emergency):
-    prepare()
+def exercise(node, mode, commands, states, emergency, parking):
     if node.count_publishers('/cmd_vel') or node.count_publishers('/state_machine/cmd_vel_raw'):
         raise RuntimeError('Stop other controllers first')
+    prepare()
     commands.clear()
     states.clear()
     with open(f'local/guard-{mode}.log', 'w') as log:
         process = subprocess.Popen([
             'ros2', 'launch', 'robocar_lane', 'robocar_lane.launch.py', 'start_sim:=false',
             'race:=true', 'drive:='+str(mode != 'preview').lower(),
+            'parking:='+str(parking).lower(),
         ], stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         try:
             end = time.monotonic()+35
@@ -81,6 +87,9 @@ def exercise(node, mode, commands, states, emergency):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--parking', action='store_true')
+    args = parser.parse_args()
     if (not Path('/.dockerenv').exists() or os.listdir('/sys/class/net') != ['lo']
             or any(Path('/dev', d).exists() for d in ('ttyS3', 'ttyS0', 'video0'))):
         raise SystemExit('Only for an isolated Gazebo container')
@@ -99,7 +108,7 @@ def main():
     emergency = node.create_publisher(Bool, '/safety/emergency_stop', 1)
     try:
         for mode in ('preview', 'emergency', 'detector', 'controller'):
-            exercise(node, mode, commands, states, emergency)
+            exercise(node, mode, commands, states, emergency, args.parking)
     finally:
         node.destroy_node()
         rclpy.shutdown()

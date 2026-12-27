@@ -131,18 +131,20 @@ def prepare(expected):
         bench.destroy_node()
 
 
-def race(domain):
+def race(domain, *, parking=False):
     boot = prepared_boot(domain)
-    print(f'Круг без парковки, домен {domain}, Pixhawk №{boot}. До 0,30 м/с. '
+    scenario = 'с парковкой и задним ходом' if parking else 'без парковки'
+    confirm = 'PARK' if parking else 'TRACK'
+    print(f'Круг {scenario}, домен {domain}, Pixhawk №{boot}. До 0,30 м/с. '
           'Arm по зелёному. После пауз движение возобновляется автоматически.')
     if not sys.stdin.isatty() or input(
             'Трасса свободна, USB снят, Safety горит постоянно, оператор у выключателя. '
-            'Для разрешения этого проезда введите TRACK: ') != 'TRACK':
+            f'Для разрешения этого проезда введите {confirm}: ') != confirm:
         raise RuntimeError('Отменено')
     from .track import perception
     bench = Bench(camera=True)
     try:
-        with perception(bench) as track:
+        with perception(bench, parking=parking) as track:
             bench.wrc_test('test-track', boot, track=track, prepared=True)
     finally:
         bench.destroy_node()
@@ -153,7 +155,10 @@ def main():
     parser.add_argument('action', choices=('ekf', 'odom', 'race'))
     parser.add_argument('domain', type=int)
     parser.add_argument('--boot', type=int)
+    parser.add_argument('--parking', action='store_true')
     args = parser.parse_args()
+    if args.parking and args.action != 'race':
+        parser.error('--parking доступен только при старте')
     if (args.action == 'odom') != (args.boot is not None):
         parser.error('Номер загрузки передаётся только между этапами подготовки')
     rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO)
@@ -162,7 +167,7 @@ def main():
             raise RuntimeError('Домены терминала и контейнера различаются')
         with exclusive():
             if args.action == 'race':
-                race(args.domain)
+                race(args.domain, parking=args.parking)
             else:
                 with redirect_stdout(sys.stderr):
                     boot = prepare(args.boot)

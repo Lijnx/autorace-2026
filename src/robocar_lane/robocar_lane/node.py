@@ -1,4 +1,5 @@
 """ROS 2 adapter for steering and the sensor watchdog."""
+from collections import deque
 import math
 from pathlib import Path
 import signal
@@ -16,7 +17,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
-from sensor_msgs.msg import CameraInfo, Image, LaserScan
+from sensor_msgs.msg import CameraInfo, Image, Imu, LaserScan
 from std_msgs.msg import Float32, String
 import yaml
 
@@ -51,6 +52,7 @@ class LaneFollower(Node):
             from vision_msgs.msg import Detection2DArray
             self.p['clock_skew'] = .025 if self.get_parameter('use_sim_time').value else 0.
             self.p['require_red'] = supervisor is not None
+            self.p['parking_imu'] = self.p['parking'] and self.get_parameter('use_sim_time').value
             if not (0 < self.p['speed'] <= .15 and 0 < self.p['max_yaw_rate'] <= .30
                     and 0 < self.p['straight_speed'] <= .30
                     and 0 < self.p['roadworks_speed'] <= .10
@@ -94,6 +96,9 @@ class LaneFollower(Node):
         self.create_subscription(Image, '/camera/image_raw', self.on_image, sensor)
         self.create_subscription(LaserScan, '/scan', self.on_scan, sensor)
         if race:
+            self.headings = deque(maxlen=32)
+            if self.p['parking_imu']:
+                self.create_subscription(Imu, '/imu', self.on_imu, sensor)
             self.create_subscription(Odometry, '/odom', self.on_odom, sensor)
             self.create_subscription(Detection2DArray, '/perception/detections',
                                      self.on_detections, 1)
@@ -167,7 +172,7 @@ class LaneFollower(Node):
             at_finish = self.race is not None and self.race.phase in ('finish', 'cross_line')
             lane = self.detector.detect(bgr, finish=at_finish)
             if self.race:
-                self.race.image(stamp, lane, self.detector)
+                self.race.image(stamp, lane, self.detector, bgr)
                 self.image_stamp = stamp
                 self.target_visible = lane.error is not None
                 if self.target_visible:
@@ -195,14 +200,30 @@ class LaneFollower(Node):
         if self.race:
             self.race.scan(self.scan_stamp, msg)
 
+    def on_imu(self, msg):
+        q = msg.orientation
+        if (msg.orientation_covariance[0] == -1 or msg.header.frame_id != 'imu_link'
+                or not .98 < q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w < 1.02):
+            self.headings.clear()
+            return
+        stamp = Time.from_msg(msg.header.stamp).nanoseconds*1e-9
+        yaw = math.atan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z))
+        self.headings.append((stamp, yaw))
+
     def on_odom(self, msg):
         pos = msg.pose.pose.position
         q = msg.pose.pose.orientation
         yaw = math.atan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z))
         if not .98 < q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w < 1.02:
             yaw = math.nan
-        self.race.odom(Time.from_msg(msg.header.stamp).nanoseconds*1e-9, (pos.x, pos.y, yaw),
-                       msg.twist.twist.linear.x, msg.twist.twist.angular.z)
+        stamp = Time.from_msg(msg.header.stamp).nanoseconds*1e-9
+        heading = None
+        if self.headings:
+            closest, angle = min(self.headings, key=lambda row: abs(row[0]-stamp))
+            if abs(closest-stamp) <= .075:
+                heading = angle
+        self.race.odom(stamp, (pos.x, pos.y, yaw), msg.twist.twist.linear.x,
+                       msg.twist.twist.angular.z, heading)
 
     def publish(self, speed, yaw_rate):
         if self.cmd_pub is None:
@@ -230,13 +251,15 @@ class LaneFollower(Node):
             if (self.target_stamp is None or now-self.target_stamp > self.p['camera_timeout']
                     or (not self.target_visible and (
                         self.target_phase != self.race.phase or self.race.pause_reason
-                        or self.race.phase in ('wait_green', 'brake_hold', 'gate_wait')))):
+                        or self.race.phase in ('wait_green', 'brake_hold', 'gate_wait', 'park_return')))):
                 self.error = self.yaw_rate = None
             if self.error is not None and self.yaw_rate is None:
                 self.yaw_rate = self.steering.update(self.error, self.target_stamp)
             v, w, state = self.race.command(now, self.error, self.yaw_rate, self.distance)
             if self.supervisor:
                 self.supervisor.wait_reason = self.race.wait_reason
+                if self.race.parking and self.race.phase == 'park_align':
+                    self.supervisor.parking_skipped = self.race.parking.source == 'skip'
                 self.supervisor.observe(now, state, self.race.can_release, v, w)
             if (self.cmd_pub and self.race.start is not None and self.race.phase != 'done'
                     and self.count_publishers('/cmd_vel') != 1):
@@ -247,6 +270,11 @@ class LaneFollower(Node):
                 ages = [round(now-t, 3) if t is not None else None for t in stamps]
                 if not self.supervisor or self.race.start is not None:
                     self.get_logger().info(f'{state} s={self.race.travel:.3f} t={now:.3f} ages={ages}')
+                if state == 'park_align':
+                    parking = self.race.parking
+                    cell = ('left', 'right')[parking.cell] if parking.cell is not None else 'unknown'
+                    self.get_logger().info(f'Parking: free={cell} by={parking.source} '
+                                           f'near={parking.near:.3f} m')
                 if state == 'sensor_pause':
                     self.get_logger().warning(f'Ожидание данных: {self.race.pause_reason}')
                 self.state = state

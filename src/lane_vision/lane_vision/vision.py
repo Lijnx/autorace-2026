@@ -21,6 +21,8 @@ class LaneDetector:
 
     def __init__(self, k, distortion, params):
         self.p = params
+        self.k = np.asarray(k, float).reshape(3, 3)
+        self.distortion = np.asarray(distortion, float)
         # Ground ROI: X forward from drive axle, Y left. Project to raw pixels
         # once, including lens distortion; never warp the whole camera frame.
         near, far, side = params['roi_m']
@@ -34,7 +36,7 @@ class LaneDetector:
         c, s = math.cos(pitch), math.sin(pitch)
         optical = np.stack((-y, height * c - x * s, x * c + height * s), axis=-1)
         uv, _ = cv2.projectPoints(optical.reshape(-1, 3), np.zeros(3), np.zeros(3),
-                                  np.asarray(k, float).reshape(3, 3), np.asarray(distortion, float))
+                                   self.k, self.distortion)
         self.map = uv.reshape(rows, cols, 2).astype(np.float32)
         outline = np.concatenate((self.map[0], self.map[:, -1],
                                   self.map[-1, ::-1], self.map[::-1, 0]))

@@ -48,6 +48,16 @@ def test_lap_limits():
     assert guard.output(1.) == (0., 0., 'command_limit')
 
 
+def test_parking_reverse_requires_opt_in_and_keeps_watchdog():
+    guard = CommandGuard(.25, .025, .30, parking=True)
+    guard.update(1., -.10, 0., 1.)
+    assert guard.output(1.) == (-.10, 0., 'RAW_CMD')
+    assert guard.output(1.26) == (0., 0., 'stale_cmd_raw')
+    guard = CommandGuard(.25, .025, .30, parking=True)
+    guard.update(1., -.101, 0., 1.)
+    assert guard.output(1.) == (0., 0., 'command_limit')
+
+
 def test_gazebo_idle_sample_before_clock():
     guard = CommandGuard(.25, .025, .30)
     guard.update(453.196, 0., 0., 0.)
@@ -58,3 +68,14 @@ def test_gazebo_idle_sample_before_clock():
     assert guard.output(453.25)[0] == .01
     guard.update(453.28, 0., 0., 0.)
     assert guard.output(453.28) == (0., 0., 'invalid_stamp')
+
+
+def test_delayed_zero_while_discovering_running_world():
+    guard = CommandGuard(.25, .025, .30, parking=True)
+    guard.update(208.74, 0., 0., 208.74)
+    guard.update(208.79, 0., 0., 209.11)
+    assert guard.output(209.11) == (0., 0., 'WAITING')
+    guard.update(209.12, .10, 0., 209.12)
+    assert guard.output(209.12) == (.10, 0., 'RAW_CMD')
+    guard.update(209.13, 0., 0., 209.5)
+    assert guard.output(209.5) == (0., 0., 'invalid_stamp')

@@ -145,7 +145,8 @@ class Model(Node):
 
     def command(self, msg):
         cap = .30 if self.scenario.startswith('floor_track') else .10
-        assert 0 <= msg.twist.linear.x <= cap and abs(msg.twist.angular.z) <= .30
+        low = -.10 if self.scenario.startswith('floor_track_park') else 0.
+        assert low <= msg.twist.linear.x <= cap and abs(msg.twist.angular.z) <= .30
         if not self.scenario.startswith('floor_track'):
             assert not (msg.twist.angular.z and msg.twist.linear.x)
         self.integrate()
@@ -202,10 +203,12 @@ class Model(Node):
                 self.scan.ranges[270] = .17
             if self.scenario == 'floor_track_c1':
                 self.scan.ranges[589] = self.scan.ranges[590] = .00475
+            if self.scenario == 'floor_track_park_obstacle' and self.speed < -.035:
+                self.scan.ranges[360] = .12  # 25 cm behind the axle
             if self.scenario == 'floor_track_recover':
                 self.scan.ranges[589] = .00475 if len(self.commands) >= 12 and not self.holds else 2.
             if (self.fault('floor_track_obstacle') or self.fault('floor_track_c1')
-                    or self.fault('floor_track_race')):
+                    or self.fault('floor_track_race') or self.fault('floor_track_race_parking')):
                 self.scan.ranges[0] = .24
             self.lidar.publish(self.scan)
         if any(self.fault(k) for k in ('stale_odom', 'wheels_stale_odom', 'floor_stale_odom',
@@ -309,10 +312,14 @@ def check_race_cli(bench, model):
     assert not model.commands and not model.arm_requests and not model.guided_count
     assert not list(attempts.iterdir()) and not bench.count_publishers('/cmd_vel')
     model.green_at = time.monotonic()+10
-    result = subprocess.run(['script', '-qec', ' '.join(base+['race', domain]), '/dev/null'],
-                            input='TRACK\n', stdout=subprocess.PIPE, text=True, timeout=30)
+    parking = model.scenario == 'floor_track_race_parking'
+    args = base+['race', domain]+(['--parking'] if parking else [])
+    result = subprocess.run(['script', '-qec', ' '.join(args), '/dev/null'],
+                            input='PARK\n' if parking else 'TRACK\n',
+                            stdout=subprocess.PIPE, text=True, timeout=30)
     print(result.stdout)
     assert result.returncode == 1 and 'footprint' in result.stdout
+    assert ('с парковкой и задним ходом' in result.stdout) == parking
     assert model.arm_requests == [True, False] and model.guided_count == 1
     assert model.mode == 4 and not model.armed and model.commands[-1] == 0.
     assert (attempts/'boot-85.once').is_file()
@@ -323,10 +330,11 @@ def check_race_cli(bench, model):
 
 def check_floor(bench, model):
     case = model.scenario.removeprefix('floor_')
-    if case == 'track_race':
+    if case in ('track_race', 'track_race_parking'):
         check_race_cli(bench, model)
         return
-    if case in ('track_holds', 'track_reboot', 'track_prepared'):
+    parking = case in ('track_park', 'track_park_obstacle', 'track_park_skip')
+    if case in ('track_holds', 'track_reboot', 'track_prepared') or parking:
         from robocar_hardware.track import Track
 
         class ScriptedTrack(Track):
@@ -335,33 +343,67 @@ def check_floor(bench, model):
                 super().__init__()
                 self.index = 0
                 self.started = None
+                self.scan_config.update(parking=parking, parking_speed=.08)
 
             def decision(self, bench):
                 phases = ['wait_green', 'brake_hold', 'gate_wait', 'done']
+                if parking:
+                    phases.insert(2, 'park_select')
+                    if case != 'track_park_skip':
+                        phases.insert(3, 'park_hold')
                 now = bench.now()*1e-9
                 if self.allowed == phases[self.index] or self.started is not None:
                     if self.started is None:
                         self.started = now
-                    if now-self.started < .9:
+                    elapsed = now-self.started
+                    if parking and phases[self.index] == 'brake_hold' and elapsed < .9:
+                        return now, 'park_survey', False, 0., .2
+                    if parking and phases[self.index] == 'park_select':
+                        self.parking_skipped = case == 'track_park_skip'
+                        if elapsed < .6:
+                            return now, 'park_align', False, 0., -.2
+                        if elapsed < 1.4:
+                            return now, 'park_return' if self.parking_skipped else 'park_enter', False, .08, 0.
+                    if parking and phases[self.index] == 'park_hold':
+                        if elapsed < 1.:
+                            return now, 'park_reverse', False, -.08, 0.
+                        if elapsed < 2.:
+                            return now, 'park_exit', False, 0., -.2
+                        if elapsed < 2.8:
+                            return now, 'park_return', False, .08, 0.
+                    if elapsed < .9:
                         return now, 'track', False, .08, .1
                     self.index += 1
                     self.started = None
-                return now, phases[self.index], True, 0., 0.
+                self.observe(now, phases[self.index], True, 0., 0.)
+                return self.latest
 
         with TemporaryDirectory() as directory:
             try:
                 bench.wrc_test('test-track', 85, Path(directory), track=ScriptedTrack(),
                                prepared=case != 'track_holds')
             except RuntimeError as exc:
+                if case == 'track_park_obstacle' and str(exc) == 'track_footprint':
+                    assert model.mode == 4 and not model.armed and model.commands[-1] == 0.
+                    assert min(model.commands) < 0 and model.arm_requests == [True, False]
+                    print('Rear obstacle during reverse: Hold/Disarmed')
+                    return
                 if case != 'track_reboot' or 'STAT_BOOTCNT' not in str(exc):
                     raise
                 assert not model.commands and not model.arm_requests and not model.guided_count
                 assert not list(Path(directory).iterdir())
                 print('Reboot before green: no attempt, no Guided or Arm')
                 return
-            assert case != 'track_reboot'
+            assert case not in ('track_reboot', 'track_park_obstacle')
         assert model.arm_requests == [True, False]
         assert model.mode == 4 and not model.armed
+        if parking:
+            skip = case == 'track_park_skip'
+            assert model.guided_count == model.hold_transitions == (4 if skip else 5)
+            assert (min(model.commands) < 0) != skip
+            assert any(not v and w for _, v, w in model.motion)
+            print(f'Parking: skip={skip}, Guided={model.guided_count}, one Arm, Hold/Disarmed')
+            return
         assert model.guided_count == model.hold_transitions == 3
         assert sum(v == 0 for v in model.commands) == 3
         print('Three Guided sessions, two resumes, one Arm, final Hold/Disarmed')

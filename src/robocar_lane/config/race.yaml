@@ -29,6 +29,21 @@ lane_follower:
     block_pitch_m: 0.49
     block_offset_m: 0.188
     slalom_m: 0.072
+    parking: false
+    # Local station frame: X along lane, Y left into the bays (metres).
+    parking_after_m: 1.90
+    parking_limit_m: 3.05
+    parking_survey_rad: 0.65
+    parking_near_m: 0.44
+    parking_pitch_m: 0.54
+    parking_marker_m: 0.815
+    parking_depth_m: 0.855
+    parking_speed: 0.09
+    parking_hold_s: 2.5
+    parking_lidar_s: 2.5
+    parking_select_s: 6.0
+    parking_gate_after_m: 1.5
+    parking_gate_limit_m: 3.75
     gate_after_m: 4.1
     gate_stop_m: 0.135  # axle to near edge; nose extends another 66 mm
     gate_limit_m: 7.30  # fail closed before the boom if the line was missed

@@ -1,8 +1,10 @@
 from dataclasses import replace
 import math
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 import yaml
 
@@ -18,6 +20,12 @@ def test_real_turn_and_abnormal_lap_velocities():
     # /odom, to_bumps, run-20261225-124207; forward command 0.15 m/s.
     row = Sample(0, 0, 0., 0., 0., .152175646, -.057286054, .109765030, .1)
     assert valid_lap_velocity(row)
+    assert valid_lap_velocity(replace(row, vx_m_s=-.09), reverse=True)
+    assert not valid_lap_velocity(replace(row, vx_m_s=-.16), reverse=True)
+    for vx in (-.0342, -.0436, -.0443):
+        assert not valid_lap_velocity(replace(row, vx_m_s=vx))
+        assert valid_lap_velocity(replace(row, vx_m_s=vx), pivot=True)
+    assert not valid_lap_velocity(replace(row, vx_m_s=-.071), pivot=True)
     for change in (dict(vx_m_s=-.021), dict(wz_rad_s=1.201), dict(vy_m_s=math.nan),
                    dict(vx_m_s=.449), dict(vy_m_s=-21.91)):
         assert not valid_lap_velocity(replace(row, **change))
@@ -55,6 +63,31 @@ def test_no_drive_without_explicit_confirmation(monkeypatch, tty, answer):
     with pytest.raises(RuntimeError, match='Отменено'):
         race.race(23)
     bench.assert_not_called()
+
+
+def test_normal_track_confirmation_cannot_enable_parking(monkeypatch):
+    monkeypatch.setattr(race, 'prepared_boot', lambda _: 116)
+    monkeypatch.setattr(race.sys, 'stdin', Mock(isatty=lambda: True))
+    monkeypatch.setattr('builtins.input', lambda _: 'TRACK')
+    with pytest.raises(RuntimeError, match='Отменено'):
+        race.race(23, parking=True)
+
+
+def test_parked_supervisor_checks_sweep_before_guided():
+    track = Track()
+    track.scan_config.update(parking=True, parking_speed=.09)
+    scan = SimpleNamespace(ranges=np.full(720, math.inf), angle_min=-math.pi,
+                           angle_increment=math.pi/360, range_min=.05, range_max=12.)
+    bench = SimpleNamespace(cfg=CFG, last={'/scan': scan})
+    track.observe(1., 'park_hold', True, 0., 0.)
+    assert track.clear(bench)
+    scan.ranges[300:420] = math.nan
+    assert not track.clear(bench)
+    scan.ranges[:] = math.inf
+    scan.ranges[360] = .14  # 270 mm behind axle: clear at rest, inside reverse sweep.
+    assert not track.clear(bench)
+    track.observe(2., 'gate_wait', True, 0., 0.)
+    assert track.clear(bench)
 
 
 def test_ekf_drift_and_false_velocity():

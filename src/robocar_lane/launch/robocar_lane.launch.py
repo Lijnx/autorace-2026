@@ -32,6 +32,9 @@ def setup(context):
             }.items(),
         ))
     race = arg('race') == 'true'
+    parking = arg('parking') == 'true'
+    if parking and not race:
+        raise ValueError('parking:=true requires race:=true')
     profiles = []
     if race:
         profiles.append(os.path.join(get_package_share_directory('robocar_lane'),
@@ -47,12 +50,13 @@ def setup(context):
             Node(package='object_detection', executable='detector_node', output='screen',
                  parameters=[detector, clock, {'backend': arg('backend')}]),
             Node(package='motion_control', executable='motion_control_node', output='screen',
-                 parameters=[clock, {'drive': arg('drive') == 'true'}]),
+                 parameters=[clock, {'drive': arg('drive') == 'true', 'parking': parking}]),
         ])
     actions.append(Node(
         package='robocar_lane', executable='lane_follower', output='screen',
         parameters=[arg('params_file'), *profiles, {
             'race': race,
+            'parking': parking,
             'use_sim_time': ParameterValue(LaunchConfiguration('use_sim_time'), value_type=bool),
             'drive': ParameterValue(LaunchConfiguration('drive'), value_type=bool),
         }],
@@ -65,7 +69,8 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument(name, default_value=value, choices=['true', 'false'])
         for name, value in [('start_sim', 'true'), ('headless', 'false'),
-                            ('use_sim_time', 'true'), ('drive', 'false'), ('race', 'false')]
+                            ('use_sim_time', 'true'), ('drive', 'false'), ('race', 'false'),
+                            ('parking', 'false')]
     ] + [
         DeclareLaunchArgument('params_file', default_value=config),
         DeclareLaunchArgument('backend', default_value='opencv', choices=['opencv', 'hybrid']),

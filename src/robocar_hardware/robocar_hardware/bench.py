@@ -127,8 +127,11 @@ class Bench(Node):
             self.camera_times.append(ns(msg.header.stamp))
         elif topic == '/odom' and self.coast is not None:
             self.coast.append(msg)
-        elif topic == '/ap/cmd_vel' and (msg.twist.linear.x > 0 or msg.twist.angular.z != 0):
-            self.forwarded = True
+        elif topic == '/ap/cmd_vel':
+            reverse = (self.track is not None and self.track.scan_config.get('parking')
+                       and msg.twist.linear.x < 0)
+            if msg.twist.linear.x > 0 or msg.twist.angular.z != 0 or reverse:
+                self.forwarded = True
         if self.rest is not None and not self.rest_error:
             # Latch transient faults even during mode, PreArm and Arm RPCs.
             try:
