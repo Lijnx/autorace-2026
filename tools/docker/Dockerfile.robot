@@ -27,10 +27,11 @@ RUN --mount=type=bind,from=robot_sources,target=/archives \
 
 FROM drivers
 WORKDIR /ws
+COPY src/lane_vision src/lane_vision
 COPY src/robocar_lane src/robocar_lane
 COPY src/robocar_hardware src/robocar_hardware
 RUN source /opt/ros/lyrical/setup.bash && source /opt/ardu_ws/install/local_setup.bash && \
-    colcon build --symlink-install --packages-select robocar_lane robocar_hardware && \
+    colcon build --symlink-install --packages-select lane_vision robocar_lane robocar_hardware && \
     colcon test --return-code-on-test-failure && colcon test-result --verbose
 
 ENV HOME=/tmp/robot OPENBLAS_NUM_THREADS=1

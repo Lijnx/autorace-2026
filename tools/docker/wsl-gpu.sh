@@ -14,7 +14,7 @@ exec docker run --rm --init --name "${SIM_NAME:-autorace-sim}" \
   -e FASTDDS_DEFAULT_PROFILES_FILE=/ws/tools/docker/fastdds.xml \
   -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST -e GZ_IP=127.0.0.1 \
   -e OPENBLAS_NUM_THREADS=1 \
-  -v "$repo/src:/ws/src:ro" -v "$repo/tools:/ws/tools:ro" -w /ws \
+  -v "$repo/src:/ws/src:ro" -v "$repo/tools:/ws/tools:ro" -v "$repo/models:/ws/models:ro" -w /ws \
   "$image" bash -ec '
     colcon build --symlink-install --packages-up-to robocar_lane
     source install/setup.bash

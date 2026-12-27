@@ -1,0 +1,102 @@
+"""Regression: signed stripe angles, message types, empty frames and class IDs."""
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+from rclpy.serialization import serialize_message
+from sensor_msgs.msg import Image
+
+from object_detection.backends.hybrid_backend import HybridBackend
+from object_detection.backends.opencv_backend import OpenCVBackend
+from object_detection.backends.rknn_backend import RKNNBackend
+from object_detection.backends.base_backend import EXPECTED_CLASSES
+from object_detection.detector_node import to_detection
+
+
+IMAGES = Path(__file__).resolve().parents[2] / 'images'
+
+
+@pytest.mark.parametrize('width', [None, 640])
+@pytest.mark.parametrize('name,expected', [
+    ('sh_down_more', 'barrier_closed'), ('sh_down_next_to', 'barrier_closed'),
+    ('sh_up_more', 'barrier_open'), ('sh_up_next_to', 'barrier_open'),
+    ('traffic_light_red', 'traffic_light_red'), ('traffic_light_green', 'traffic_light_green'),
+])
+def test_images(name, expected, width):
+    image = cv2.imread(str(IMAGES / (name+'.png')))
+    if width:
+        image = cv2.resize(image, (width, 480), interpolation=cv2.INTER_AREA)
+    results, debug, _ = OpenCVBackend().predict(image)
+    assert debug.shape == image.shape
+    assert [r['class_name'] for r in results] == [expected]
+    h, w = image.shape[:2]
+    result = results[0]
+    result['x1'] = np.float32(result['x1'])
+    msg = to_detection(result, Image(height=h, width=w))
+    assert msg.id == expected
+    assert serialize_message(msg)
+
+
+def test_unknown_and_red_clutter():
+    image = np.zeros((480, 640, 3), np.uint8)
+    assert not OpenCVBackend().predict(image)[0]
+    for y in range(140, 211, 15):
+        image[y:y+7, 245:280, 2] = 255
+    assert not OpenCVBackend().predict(image)[0]
+
+
+def test_clipped_red_led_and_dim_green_reflection():
+    # A small red lamp with a desaturated centre, as in the physical start.
+    hsv = np.zeros((480, 640, 3), np.uint8)
+    hsv[165:168, 141:144] = (174, 36, 255)
+    hsv[165, 141] = (175, 97, 239)
+    hsv[190:194, 479:483] = (77, 176, 220)
+    detector = OpenCVBackend().traffic_light_detector
+    assert detector.detect(cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR))['class_id'] == 0
+    hsv[165:168, 141:144] = 0
+    assert detector.detect(cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)) is None
+
+
+def test_hybrid_single_owner():
+    class Model:
+        def predict(self, image):
+            return ([dict(class_name=label, confidence=.9) for label in
+                     ('traffic_light_red', 'parking_free', 'barrier_open')], image, .01)
+    image = cv2.imread(str(IMAGES / 'traffic_light_red.png'))
+    assert [r['class_name'] for r in HybridBackend(Model()).predict(image)[0]] == ['traffic_light_red']
+
+
+def test_cropped_flag_needs_raised_boom_and_white_gaps():
+    # Geometry from the physical gate; deliberately exclude people and scenery.
+    image = np.zeros((480, 640, 3), np.uint8)
+    image[:40, 365:455] = 235
+    for centre in [(400, 18), (419, 4)]:
+        rect = cv2.boxPoints((centre, (42, 9), 30)).astype(np.int32)
+        cv2.fillConvexPoly(image, rect, (0, 0, 230))
+    detector = OpenCVBackend().barrier_detector
+    assert detector.detect(image) is None
+    cv2.line(image, (493, 138), (548, 205), (220, 220, 220), 15)
+    for centre in [(507, 154), (520, 171), (533, 187)]:
+        rect = cv2.boxPoints((centre, (11, 6), 50)).astype(np.int32)
+        cv2.fillConvexPoly(image, rect, (0, 0, 230))
+    assert detector.detect(image)['state'] == 'barrier_open'
+    image[:45] = 0
+    assert detector.detect(image) is None
+
+
+def test_rknn_letterbox_and_decoder_without_device():
+    model = RKNNBackend.__new__(RKNNBackend)
+    model.image_size, model.confidence, model.iou_threshold = 640, .25, .45
+    model.max_detections, model.class_names = 300, EXPECTED_CLASSES
+    image = np.zeros((480, 640, 3), np.uint8)
+    tensor, scale, left, top = model.preprocess(image)
+    assert tensor.shape == (1, 640, 640, 3) and top == 80
+    output = np.zeros((1, 11, 8400), np.float32)
+    output[0, :5, 0] = [635, 160, 12, 8, .9]
+    results = model.decode_outputs([output], image.shape[:2], scale, left, top)
+    assert results[0]['x2'] == 640 and results[0]['y1'] == 76
+    assert results[0]['class_name'] == 'traffic_light_red'
+    output[0, 0, 1] = np.nan
+    with pytest.raises(RuntimeError, match='NaN'):
+        model.decode_outputs([output], image.shape[:2], scale, left, top)

@@ -6,6 +6,29 @@ cd "$repo"
 image=${ROBOT_IMAGE:-autorace-robot:lyrical}
 mode=${1:-help}
 case "$mode" in
+  fetch-npu)
+    mkdir -p local
+    root=https://raw.githubusercontent.com/airockchip/rknn-toolkit2/2c723177a94fac65cbc036d722907ddbc91980cf/rknpu2/runtime/Linux/librknn_api
+    curl -fsSL --retry 3 "$root/include/rknn_api.h" -o local/rknn_api.h
+    curl -fsSL --retry 3 "$root/aarch64/librknnrt.so" -o local/librknnrt.so
+    echo '2d4160cd868efd7b83a72587e411c16d6972da5876e067bd73665cea778ce666  local/rknn_api.h' | sha256sum -c -
+    echo '4b6cc575bedf8952b13db4b1190fa3b3d2ac213f00be774ff6ccd19d651970c0  local/librknnrt.so' | sha256sum -c -
+    exit 0
+    ;;
+  build-npu)
+    exec docker build --network none -f tools/docker/Dockerfile.npu -t autorace-robot:npu .
+    ;;
+  fetch-track)
+    mkdir -p local
+    file=local/vision_msgs-4.2.0.tar.gz
+    curl -fsSL --retry 3 https://codeload.github.com/ros-perception/vision_msgs/tar.gz/286066f17659d70dd8181ad3ac7cd725f0e33551 -o "$file.part"
+    echo "f350a1e83ddbabbebbb77be437ac26f85318113508d9bb588244f9917198ba3f  $file.part" | sha256sum -c -
+    exec mv "$file.part" "$file"
+    ;;
+  build-track)
+    exec docker build --network none --build-arg "ROBOT_BASE=$image" \
+      -f tools/docker/Dockerfile.track -t autorace-robot:track .
+    ;;
   fetch)
     mkdir -p local/robot-sources
     cd local/robot-sources
@@ -25,12 +48,12 @@ case "$mode" in
   check)
     exec docker exec -i autorace-preview robot-entrypoint python3 - "${2:-5}" < tools/robot/check.py
     ;;
-  probe|start|status|measure|stop|shutdown|test-forward|test-short|test-meter)
+  probe|start|status|measure|stop|shutdown|check-floor|test-forward|test-wheels|test-short|test-meter|test-resume|test-left|test-right|test-corner|test-start|test-track)
     exec bash tools/robot/bench.sh "$image" "$@"
     ;;
-  preview|camera|offline) ;;
+  preview|camera|offline|track-preview|npu-preview) ;;
   *)
-    echo "Usage: bash tools/robot/robot.sh {fetch|build|offline|camera|preview|check|probe|start|status|measure|stop|shutdown|test-forward|test-short|test-meter}" >&2
+    echo "Usage: bash tools/robot/robot.sh {fetch|build|fetch-track|build-track|track-preview|fetch-npu|build-npu|npu-preview|offline|camera|preview|check|probe|start|status|measure|stop|shutdown|check-floor|test-forward|test-wheels|test-short|test-meter|test-resume|test-left|test-right|test-corner|test-start|test-track}" >&2
     exit 2
     ;;
 esac
@@ -64,7 +87,21 @@ else
   # V4L2 video capture devices have major 81 (hex 51).
   [[ $(stat -Lc %t "$video") == 51 ]] || { echo "Invalid video device: $video" >&2; exit 1; }
 fi
-if [[ $mode == preview ]]; then
+if [[ $mode == track-preview ]]; then
+  image=autorace-robot:track
+  flags+=(-e ROBOCAR_DETECTOR=opencv)
+  args+=(detector:=true)
+elif [[ $mode == npu-preview ]]; then
+  image=autorace-robot:npu
+  flags+=(-e ROBOCAR_DETECTOR=hybrid)
+  args+=(detector:=true backend:=hybrid)
+  npu=${NPU_DEVICE:-/dev/dri/renderD129}
+  [[ $npu =~ ^/dev/dri/renderD[0-9]+$ && ! -L $npu ]] || exit 1
+  [[ $(basename "$(readlink -f "/sys/class/drm/${npu##*/}/device/driver")") == *rknpu* ]] ||
+    { echo 'Задайте NPU_DEVICE для драйвера rknpu' >&2; exit 1; }
+  device "$npu" "$npu"
+fi
+if [[ $mode == preview || $mode == track-preview || $mode == npu-preview ]]; then
   device /dev/ttyS0 /dev/ttyS0
   # Linux ttyS0 is major 4, minor 64. Reject an alias to another UART.
   [[ $(stat -Lc '%t:%T' /dev/ttyS0) == 4:40 ]] || { echo "Invalid lidar port" >&2; exit 1; }
@@ -72,6 +109,10 @@ else
   args+=(lidar:=false)
 fi
 if [[ -f local/camera.local.yaml ]]; then
+  if [[ $mode != offline && -f local/focus.local.txt ]]; then
+    focus=$(bash tools/robot/focus.sh "$video")
+    flags+=(-e "ROBOCAR_CAMERA_FOCUS=$focus")
+  fi
   flags+=(-v "$repo/local/camera.local.yaml:/camera.yaml:ro")
   args+=(camera_info_url:=file:///camera.yaml)
 fi

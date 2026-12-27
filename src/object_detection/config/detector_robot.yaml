@@ -1,0 +1,20 @@
+detector_node:
+  ros__parameters:
+
+    backend: opencv
+    yolo_backend: rknn
+    model_path: /ws/models/best.rknn
+
+    camera_topic: /camera/image_raw
+
+    # RKNN inference uses the Rockchip NPU.
+    device: npu
+
+    confidence: 0.25
+    image_size: 640
+    max_fps: 10.0
+    stale_timeout: 0.45
+
+    publish_debug: true
+    validate_classes: true
+    status_interval: 0.25

@@ -1,6 +1,8 @@
 """Read-only, bounded subscriber for the isolated preview container."""
 import math
+import os
 from pathlib import Path
+import subprocess
 import sys
 import time
 
@@ -23,6 +25,10 @@ def main():
         topics.update({'/camera/image_raw': Image, '/camera/camera_info': CameraInfo})
     if Path('/dev/ttyS0').exists():
         topics['/scan'] = LaserScan
+    detector = os.environ.get('ROBOCAR_DETECTOR')
+    if detector:
+        from vision_msgs.msg import Detection2DArray
+        topics['/perception/detections'] = Detection2DArray
 
     stamps = {name: [] for name in topics}
     last = {}
@@ -41,7 +47,7 @@ def main():
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         rclpy.spin_once(node, timeout_sec=0.1)
-        for topic in ('/cmd_vel', '/ap/cmd_vel'):
+        for topic in ('/cmd_vel', '/ap/cmd_vel', '/state_machine/cmd_vel_raw'):
             if node.count_publishers(topic):
                 raise SystemExit(f'Unexpected command publisher: {topic}')
 
@@ -51,6 +57,13 @@ def main():
     }
     if not topics:
         ok &= last.get('status') == 'stale_camera'
+    if '/camera/image_raw' in topics and 'ROBOCAR_CAMERA_FOCUS' in os.environ:
+        expected = os.environ['ROBOCAR_CAMERA_FOCUS']
+        focus = subprocess.check_output(
+            ['v4l2-ctl', '-d', '/dev/video0', '-C', 'focus_automatic_continuous,focus_absolute'],
+            text=True, timeout=3).splitlines()
+        print('V4L2:', ', '.join(focus))
+        ok &= 'focus_automatic_continuous: 0' in focus and f'focus_absolute: {expected}' in focus
     for name, times in stamps.items():
         if len(times) < 2 or any(b <= a for a, b in zip(times, times[1:])):
             print(name, 'missing or timestamps not increasing')
@@ -62,7 +75,10 @@ def main():
         print(f'{name}: {len(times)} messages, {hz:.2f} Hz, max gap {gap:.3f} s, '
               f'last age {age:.3f} s')
         msg = last[name]
-        if isinstance(msg, Image):
+        if name == '/perception/detections':
+            print(f'  {detector}: {[d.id for d in msg.detections]}')
+            ok &= (node.count_publishers(name) == 1 and gap <= .45 and 0 <= age <= .45)
+        elif isinstance(msg, Image):
             print(f'  {msg.width}x{msg.height} {msg.encoding}')
             ok &= (msg.width, msg.height, msg.encoding) == (640, 480, 'bgr8')
         elif isinstance(msg, CameraInfo):

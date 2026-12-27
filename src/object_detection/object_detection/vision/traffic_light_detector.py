@@ -1,0 +1,99 @@
+"""Find bright lamps inside a dark housing above the road."""
+
+import cv2
+import numpy as np
+
+
+class TrafficLightDetector:
+    """Detect the lit color, including lamps too small for YOLO."""
+
+    def detect(self, image):
+        """Return one unambiguous lamp or None."""
+        if image is None or image.size == 0:
+            return None
+
+        height, width = image.shape[:2]
+
+        upper = cv2.cvtColor(image[:height//2], cv2.COLOR_BGR2HSV)
+        hue, sat, value = cv2.split(upper)
+        # A physical red/amber LED can have a nearly white, clipped centre.
+        # Only extend the warm mask; weak green reflections must never start us.
+        warm = ((hue <= 32) | (hue >= 164)) & (sat >= 24) & (value >= 165)
+        green = (hue >= 40) & (hue <= 89) & (sat >= 80) & (value >= 155)
+        mask = (warm | green).astype('uint8')
+        scale = width / 640
+        matches = []
+        for x, y, w, h, area in cv2.connectedComponentsWithStats(mask)[2][1:]:
+            if (not 5*scale**2 <= area <= 400*scale**2 or not .48 < w/h < 2
+                    or not .17*height < y < .47*height or abs(x-width/2) < .09*width):
+                continue
+            r = max(round(6*scale), w)
+            patch = value[max(0, y-r):y+h+r, max(0, x-r):x+w+r]
+            pixels = mask[y:y+h, x:x+w] > 0
+            if value[y:y+h, x:x+w][pixels].max() < 230:
+                continue
+            colors = hue[y:y+h, x:x+w][pixels]
+            color = np.median(np.where(colors >= 164, 0, colors))
+            if np.mean(patch < 105) > (.58 if color >= 40 else .73):
+                matches.append((x, y, w, h, area, color))
+        if len(matches) != 1:
+            return None
+        x, y, w, h, area, hue = matches[0]
+        class_id = 0 if hue < 8 else 1 if hue <= 32 else 2
+        bright_count = int(area)
+        x1, y1, x2, y2 = x, y, x+w, y+h
+
+        # Provisional heuristic score, not a calibrated probability.
+        confidence = min(
+            0.95,
+            0.5 + bright_count / 50.0,
+        )
+
+        return {
+            'class_id': class_id,
+            'class_name': 'traffic_light_' + ('red', 'yellow', 'green')[class_id],
+            'confidence': confidence,
+            'bright_pixels': bright_count,
+            'x1': float(x1),
+            'y1': float(y1),
+            'x2': float(x2),
+            'y2': float(y2),
+        }
+
+    def annotate(self, image, detection):
+        """Draw the traffic light ROI and detection result."""
+        annotated = image.copy()
+
+        if detection is None:
+            return annotated
+
+        # OpenCV rectangle requires integer coordinates.
+        x1 = int(round(detection['x1']))
+        y1 = int(round(detection['y1']))
+        x2 = int(round(detection['x2']))
+        y2 = int(round(detection['y2']))
+
+        cv2.rectangle(
+            annotated,
+            (x1, y1),
+            (x2, y2),
+            (0, 255, 0),
+            2,
+        )
+
+        label = (
+            f"{detection['class_name']} "
+            f"{detection['bright_pixels']} px"
+        )
+
+        cv2.putText(
+            annotated,
+            label,
+            (x1, max(20, y1 - 10)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.6,
+            (0, 255, 0),
+            2,
+        )
+
+        return annotated

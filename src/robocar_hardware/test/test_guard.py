@@ -13,6 +13,34 @@ from robocar_hardware.guard import footprint_hit, profile_errors, rover_error, s
 PARAMS = yaml.safe_load((Path(__file__).resolve().parents[1] / 'config/bench.yaml').read_text())
 
 
+@pytest.mark.parametrize('actual', [None, 0, True, 84.5, 85, math.nan])
+def test_wrong_boot(tmp_path, actual):
+    with pytest.raises(RuntimeError, match='STAT_BOOTCNT'):
+        bench.reserve_wheel_test(tmp_path, 84, actual)
+    assert not list(tmp_path.iterdir())
+
+
+def test_one_attempt_per_boot(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        bench.reserve_wheel_test(tmp_path / 'missing', 84, 84)
+    bench.reserve_wheel_test(tmp_path, 84, 84.0)
+    with pytest.raises(RuntimeError, match='Повторный Arm'):
+        bench.reserve_wheel_test(tmp_path, 84, 84)
+    bench.reserve_wheel_test(tmp_path, 85, 85)
+
+
+def test_check_floor_cli_no_prompt_or_drive(monkeypatch, tmp_path):
+    node = Mock(domain=23)
+    monkeypatch.setattr(bench, 'Bench', Mock(return_value=node))
+    monkeypatch.setattr(bench.sys, 'argv', ['bench', 'check-floor', '--domain', '23', '--boot', '99'])
+    monkeypatch.setattr(bench, 'open', lambda *args: (tmp_path/'lock').open('a'), raising=False)
+    monkeypatch.setattr(bench, 'rclpy', Mock())
+    assert bench.main() == 0
+    node.wrc_test.assert_called_once_with('check-floor', 99)
+    node.forward.assert_not_called()
+    node.wheel_test.assert_not_called()
+
+
 def test_profile():
     ref = PARAMS['profile']
     actual = dict(ref, DDS_DOMAIN_ID=23, CRUISE_SPEED=0.10000000149)
@@ -90,11 +118,15 @@ def test_stand_obstacle_geometry():
                              (90, .14), (0, -math.inf)]:
         scan.ranges[angle*2] = distance
         assert check() == 'obstacle'
+        assert not sensor_error(10_020_000_000, scan, odom, PARAMS,
+                                on_stand=True, wheels_free=True)
         scan.ranges[angle*2] = 2.
     scan.ranges = [math.inf]*720
     assert check() == 'invalid_front_range'
     scan.header.stamp = Obj(sec=9, nanosec=0)
     assert check() == 'stale_scan'
+    assert sensor_error(10_020_000_000, scan, odom, PARAMS, on_stand=True,
+                        wheels_free=True) == 'stale_scan'
 
 
 def test_stand_reports_nearest_hit_from_lidar():
@@ -121,7 +153,7 @@ def test_pulse_stops_once(monkeypatch, fault):
             raise KeyboardInterrupt
 
     monkeypatch.setattr(bench.rclpy, 'spin_once', spin)
-    node = Mock(cfg=PARAMS)
+    node = Mock(cfg=PARAMS, wheels_free=False)
     node.enabled = bench.Bench.enabled.__get__(node)
     publisher = object()
     if fault:
@@ -150,6 +182,7 @@ def test_second_publisher_blocks_before_enable():
     node = Mock(cfg=PARAMS)
     node.get_parameter.return_value.value = False
     node.count_publishers.return_value = 1
+    node.check_graph = bench.Bench.check_graph.__get__(node)
     node.check_inputs.side_effect = lambda: bench.Bench.check_inputs(node)
     with pytest.raises(RuntimeError, match='издатель'):
         bench.Bench.forward(node)

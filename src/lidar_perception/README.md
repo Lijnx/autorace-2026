@@ -2,14 +2,11 @@
 
 Пакет восприятия и локального планирования поверх ПР13: сливает камеру и лидар в
 `local_costmap`, строит коридор по границам полосы и планирует траекторию объезда
-препятствий. **Управление движением пока ведёт `lane_follower` из `robocar_lane`**
-— `planned_path` ещё не подан в `/cmd_vel`. Это следующий этап.
+препятствий. В [гонке](../../docs/track.md) автомат вызывает функции `roadworks.py` для распознавания пары блоков, коррекции локальной системы координат и расчёта слалома. `planned_path` остаётся диагностическим топиком.
 
 ## Зависимости
 
-`package.xml` объявляет `exec_depend` на `robocar_lane`: `fused_map` импортирует
-`LaneDetector` из `robocar_lane.vision` и читает `robocar_lane/config/lane.yaml`.
-Пакет не standalone — colcon соберёт его автоматически после `robocar_lane`.
+`fused_map` импортирует `LaneDetector` из `lane_vision.vision` и читает `lane_vision/config/lane.yaml`. `roadworks.py` использует `motion_control.kinematics`. Сборка с зависимостями: `colcon build --symlink-install --packages-up-to lidar_perception`.
 
 ~~~text
 lidar_perception/

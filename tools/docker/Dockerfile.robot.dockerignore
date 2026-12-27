@@ -2,6 +2,7 @@
 !tools/docker/robot-deps.sh
 !tools/docker/robot-entrypoint.sh
 !src/robocar_lane/**
+!src/lane_vision/**
 !src/robocar_hardware/**
 **/__pycache__
 **/.pytest_cache

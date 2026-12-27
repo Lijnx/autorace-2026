@@ -1,4 +1,4 @@
-"""Computer vision detector for a transverse white stop line."""
+"""Raw-image stop-line candidates for camera calibration and diagnostics."""
 
 import cv2
 import numpy as np

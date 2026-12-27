@@ -1,0 +1,14 @@
+# Fast rebuild for a machine with an existing, tested Dockerfile.robot image.
+ARG ROBOT_BASE=autorace-robot:lyrical
+FROM ${ROBOT_BASE}
+USER root
+WORKDIR /ws
+RUN rm -rf src/robocar_lane src/robocar_hardware src/lane_vision build install log
+COPY src/lane_vision src/lane_vision
+COPY src/robocar_lane src/robocar_lane
+COPY src/robocar_hardware src/robocar_hardware
+RUN source /opt/ros/lyrical/setup.bash && source /opt/ardu_ws/install/local_setup.bash && \
+    colcon build --symlink-install --packages-select lane_vision robocar_lane robocar_hardware && \
+    colcon test --return-code-on-test-failure && colcon test-result --verbose
+COPY --chmod=755 tools/docker/robot-entrypoint.sh /usr/local/bin/robot-entrypoint
+USER 1000:1000

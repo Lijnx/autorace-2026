@@ -58,20 +58,35 @@ def footprint_blocked(scan, yaw):
     return footprint_hit(scan, yaw) is not None
 
 
-def sensor_error(now_ns, scan, odom, p, *, on_stand=False):
+def turn_clearance(scan, cfg):
+    """Check the disk swept by both rear corners, including the lidar offset."""
+    p = cfg['turn']
+    ranges = np.asarray(scan.ranges, dtype=float)
+    if np.isneginf(ranges).any():
+        return 'turn_obstacle'
+    valid = np.isfinite(ranges) & (ranges >= scan.range_min) & (ranges <= scan.range_max)
+    a = scan.angle_min + cfg['laser_yaw_rad'] + np.flatnonzero(valid)*scan.angle_increment
+    r = ranges[valid]
+    if np.any(np.hypot(p['laser_x_m'] + r*np.cos(a), r*np.sin(a)) <= p['sweep_radius_m']):
+        return 'turn_obstacle'
+    if len(np.unique(np.floor(np.mod(a, 2*math.pi)/(math.pi/2)))) < 4:
+        return 'turn_scan_incomplete'
+    return ''
+
+
+def sensor_error(now_ns, scan, odom, p, *, on_stand=False, wheels_free=False):
     if scan is None or not 0 <= age(now_ns, scan) <= p['scan_timeout_s']:
         return 'stale_scan'
     if scan.header.frame_id != 'laser_frame':
         return 'invalid_scan_frame'
-    distance = front_range(scan, p['laser_yaw_rad'], p['front_half_angle_rad'])
-    if distance is None or not math.isfinite(distance):
-        return 'invalid_front_range'
-    # On the stand the chassis stays in place. Only floor runs need room ahead.
-    if on_stand:
-        if footprint_blocked(scan, p['laser_yaw_rad']):
+    # Only the dedicated raised-wheel pulse has no path to check.
+    if not (on_stand and wheels_free):
+        distance = front_range(scan, p['laser_yaw_rad'], p['front_half_angle_rad'])
+        if distance is None or not math.isfinite(distance):
+            return 'invalid_front_range'
+        if (footprint_blocked(scan, p['laser_yaw_rad']) if on_stand
+                else distance < p['clearance_m']):
             return 'obstacle'
-    elif distance < p['clearance_m']:
-        return 'obstacle'
     if odom is None or not 0 <= age(now_ns, odom) <= p['odom_timeout_s']:
         return 'stale_odom'
     if odom.header.frame_id != 'odom' or odom.child_frame_id != 'base_footprint':

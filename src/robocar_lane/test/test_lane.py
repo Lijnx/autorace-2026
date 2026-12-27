@@ -47,6 +47,13 @@ def test_inner_boundary_out_of_view(detector):
     assert detector.detect(frame('zig')).error > .05
 
 
+@pytest.mark.parametrize('name', ['final_bend', 'final_squares'])
+def test_white_squares_are_not_a_second_tape(detector, name):
+    lane = detector.detect(frame(name), finish=True)
+    assert not lane.yellow.any() and lane.white.any()
+    assert .07 < lane.error < .14
+
+
 def test_rejects_occlusion_and_wrong_way(detector):
     assert detector.detect(np.zeros_like(frame('start'))).target is None
     assert detector.detect(frame('start')[:, ::-1]).target is None

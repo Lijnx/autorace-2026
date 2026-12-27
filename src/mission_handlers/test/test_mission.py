@@ -1,0 +1,169 @@
+"""Exercise the mission without a ROS clock, GPU or simulated referee."""
+import math
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import yaml
+
+from mission_handlers.mission.mission_manager import MissionManager
+from mission_handlers.stop_line.stop_line_handler import line_distance
+
+
+@pytest.fixture
+def race():
+    root = Path(__file__).resolve().parents[2] / 'robocar_lane' / 'config'
+    params = {}
+    for name in ('lane', 'race'):
+        params.update(yaml.safe_load((root / (name+'.yaml')).read_text())
+                      ['lane_follower']['ros__parameters'])
+    m = MissionManager(params)
+    m.odom(.9, (0., 0., 0.), 0., 0.)
+    m.odom(1.1, (0., 0., 0.), 0., 0.)
+    m.odom(1.25, (0., 0., 0.), 0., 0.)
+    m.image_stamp = m.scan_stamp = 1.25
+    m.frame_ok = True
+    m.points = np.empty((0, 2))
+    return m
+
+
+def cmd(m, t=1.25):
+    return m.command(t, 0., 0., math.inf)
+
+
+def test_three_distinct_green_frames_without_ambiguity(race):
+    green = {'traffic_light_green'}
+    race.detections(.8, green)
+    race.detections(.9, green | {'traffic_light_red'})
+    for t in (1., 1., 1.1):
+        race.detections(t, green)
+    assert cmd(race) == (0., 0., 'wait_green')
+    race.detections(1.2, green)
+    assert cmd(race)[2] == 'accelerate'
+    assert cmd(race, 1.3)[0] > 0
+
+
+@pytest.mark.parametrize('sensor', ['image', 'scan', 'odom', 'detector'])
+def test_stale_data_latches(race, sensor):
+    race.start = 1.
+    race.change('track')
+    race.detections(1.25, set())
+    setattr(race, sensor+'_stamp', .5)
+    v, w, state = cmd(race)
+    assert v == w == 0 and state.startswith('stale_')
+    setattr(race, sensor+'_stamp', 1.25)
+    assert cmd(race) == (0., 0., state)
+
+
+def test_gate_requires_closed_then_fresh_open_after_stop(race):
+    race.start = .1
+    race.change('to_gate')
+    race.travel = 7.05
+    road = np.zeros((152, 273, 3), np.uint8)
+    road[102:110, 106:166] = 255
+    assert line_distance(road, (136, 176), 200) == pytest.approx(.335)
+    for t in (1., 1.1, 1.2):
+        race.detections(t, {'barrier_closed'})
+        race.image(t, road, SimpleNamespace(road=road), SimpleNamespace(origin=(136, 176), SCALE=200))
+    assert cmd(race) == (0., 0., 'gate_wait')
+    for t in np.arange(1.35, 2.45, .1):
+        race.odom(t, (0., 0., 0.), 0., 0.)
+        race.scan_stamp = race.image_stamp = t
+        race.detections(t, set())
+        assert cmd(race, t) == (0., 0., 'gate_wait')
+    for _ in range(4):
+        t += .1
+        race.odom(t, (0., 0., 0.), 0., 0.)
+        race.scan_stamp = race.image_stamp = t
+        race.detections(t, {'barrier_open'})
+        result = cmd(race, t)
+    assert result[2] == 'gate_cross'
+    race.detections(t+.01, {'barrier_closed'})
+    assert cmd(race, t+.01) == (0., 0., 'gate_closed')
+
+
+def test_moving_in_hold_is_a_fault(race):
+    race.start = 1.
+    race.change('brake_hold')
+    for t in (1.3, 1.5, 1.6):
+        race.odom(t, (0., 0., 0.), 0., 0.)
+    race.odom(1.7, (.006, 0., 0.), .06, 0.)
+    assert cmd(race, 1.7) == (0., 0., 'hold_drift')
+
+
+def test_finish_does_not_restart(race):
+    race.start = 1.
+    race.change('cross_line')
+    race.finish = race.travel
+    race.detections(1.25, set())
+    assert cmd(race) == (0., 0., 'done')
+    race.detections(1.35, {'traffic_light_green'})
+    assert cmd(race, 1.35) == (0., 0., 'done')
+
+
+@pytest.mark.parametrize('phase,limit,fault', [
+    ('to_gate', 'gate_limit_m', 'missing_stop_line'),
+    ('finish', 'finish_limit_m', 'missing_finish'),
+])
+def test_missing_landmark_limits_distance(race, phase, limit, fault):
+    race.start = .1
+    race.change(phase)
+    race.travel += race.p[limit] + .01
+    race.detections(1.25, set())
+    assert cmd(race) == (0., 0., fault)
+
+
+def test_hardware_release_requires_current_signal(race):
+    race.release = False
+    for t in (1., 1.1, 1.2):
+        race.detections(t, {'traffic_light_green'})
+    assert cmd(race) == (0., 0., 'wait_green')
+    assert race.can_release and race.start is None
+    race.detections(1.26, set())
+    race.release = True
+    assert cmd(race, 1.26) == (0., 0., 'wait_green')
+
+
+def test_scan_recovery_before_arm_only(race):
+    scan = SimpleNamespace(ranges=np.full(720, 2.), angle_min=-math.pi,
+                           angle_increment=math.pi/360, range_min=.05, range_max=16.)
+    green = {'traffic_light_green'}
+    race.release = False
+    for t in (1., 1.1, 1.2):
+        race.detections(t, green)
+    assert cmd(race)[2] == 'wait_green' and race.can_release
+    scan.ranges[22] = -math.inf
+    race.scan(1.26, scan)
+    assert cmd(race, 1.26) == (0., 0., 'invalid_scan')
+    assert not race.can_release
+    scan.ranges[22] = 2.
+    for t in (1.3, 1.4, 1.5):
+        race.odom(t, (0., 0., 0.), 0., 0.)
+        race.image_stamp = t
+        race.scan(t, scan)
+        race.detections(t, green)
+        assert cmd(race, t) == (0., 0., 'wait_green') and not race.can_release
+    race.release = True
+    for t in (1.51, 1.56):
+        race.detections(t, green)
+        assert cmd(race, t) == (0., 0., 'wait_green')
+    race.detections(1.61, green)
+    assert cmd(race, 1.61)[2] == 'accelerate'
+    scan.ranges[22] = -math.inf
+    race.scan(1.62, scan)
+    scan.ranges[22] = 2.
+    race.scan(1.72, scan)
+    assert cmd(race, 1.72) == (0., 0., 'invalid_scan')
+
+
+def test_closed_without_open_never_resumes(race):
+    race.start = .1
+    race.change('gate_wait')
+    race.gate_time = .1
+    race.closed_at_stop = True
+    race.stationary = .1
+    for t in (1., 1.1, 1.2, 1.25):
+        race.detections(t, {'barrier_open', 'barrier_closed'})
+    assert cmd(race) == (0., 0., 'gate_wait')
+    assert not race.can_release

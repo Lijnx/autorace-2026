@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Invoked by robot.sh. No host DDS network, no automatic Arm or mode changes.
+# Invoked by robot.sh. WRC trials require explicit confirmation and a boot number.
 set -euo pipefail
 image=$1
 mode=$2
@@ -25,11 +25,19 @@ case "$mode $*" in
         *) fail 'start [--camera] [--ekf-verified]' ;;
       esac
     done ;;
+  'test-short --boot '*|'test-meter --boot '*|'check-floor '*|'test-resume '*|'test-left '*|'test-right '*|'test-corner '*|'test-start '*|'test-track '*)
+    [[ $# == 2 && $1 == --boot && $2 =~ ^[1-9][0-9]*$ ]] ||
+      fail "$mode --boot <STAT_BOOTCNT по USB>" ;;
+  'test-wheels '*)
+    [[ ($# == 2 || ($# == 3 && ($3 == --steady || $3 == --watchdog))) &&
+       $1 == --boot && $2 =~ ^[1-9][0-9]*$ ]] ||
+      fail 'test-wheels --boot <STAT_BOOTCNT по USB> [--steady | --watchdog]'
+    ;;
   'probe '|'status '|'status --params'|'stop '|'shutdown '|'test-forward '|'test-short '|'test-meter ') ;;
   'measure '*) ;;
-  *) fail 'Допустимы: probe, start [--camera] [--ekf-verified], status [--params], measure, stop, shutdown, test-forward, test-short, test-meter' ;;
+  *) fail 'Допустимы: probe, start [--camera] [--ekf-verified], status [--params], measure, stop, shutdown, check-floor, test-forward, test-wheels, test-short, test-meter, test-resume, test-left, test-right, test-corner, test-start, test-track' ;;
 esac
-if [[ $mode == start || $mode == measure || $mode == test-* ]]; then
+if [[ $mode == start || $mode == measure || $mode == check-floor || $mode == test-* ]]; then
   [[ ${ROS_DOMAIN_ID:-} =~ ^(0|[1-9][0-9]{0,2})$ && $ROS_DOMAIN_ID -le 232 ]] ||
     fail 'Укажите ROS_DOMAIN_ID (0–232), согласованный с командой и DDS_DOMAIN_ID Pixhawk.'
 fi
@@ -48,6 +56,8 @@ if [[ $mode == probe || $mode == start ]]; then
 
   uart /dev/ttyS0 4:40
   uart /dev/ttyS3 4:43
+  mkdir -p -m 700 local/wrc-attempts
+  flags+=(--mount "type=bind,src=$PWD/local/wrc-attempts,dst=/wrc-attempts")
   args=(ap_estimator_verified:="$verified" camera:="$camera")
   if [[ $camera == true ]]; then
     video=${VIDEO_DEVICE:-/dev/video0}
@@ -56,7 +66,14 @@ if [[ $mode == probe || $mode == start ]]; then
     flags+=(--device "$video:/dev/video0:rw" --group-add "$(stat -Lc %g "$video")"
             --shm-size 256m -e 'FASTDDS_BUILTIN_TRANSPORTS=SHM?sockets_size=8MB')
     if [[ -f local/camera.local.yaml ]]; then
+      if [[ -f local/focus.local.txt ]]; then
+        focus=$(bash tools/robot/focus.sh "$video")
+        flags+=(-e "ROBOCAR_CAMERA_FOCUS=$focus")
+      fi
       flags+=(-v "$PWD/local/camera.local.yaml:/camera.yaml:ro")
+      if [[ -f local/lane.local.yaml && -f local/focus.local.txt ]]; then
+        flags+=(-v "$PWD/local/lane.local.yaml:/lane.yaml:ro")
+      fi
       args+=(camera_info_url:=file:///camera.yaml)
     fi
   fi
@@ -95,10 +112,16 @@ if [[ $mode == measure ]]; then
   exit "$result"
 fi
 opts=()
+if [[ $mode == check-floor ]]; then
+  set -- --domain "$ROS_DOMAIN_ID" "$@"
+fi
 if [[ $mode == test-* ]]; then
   [[ -t 0 && -t 1 ]] || fail 'Проверка колёс требует терминала оператора.'
   opts=(-it)
-  set -- --domain "$ROS_DOMAIN_ID"
+  if [[ $mode == test-track && ${ROBOCAR_C1_FILTER:-} == isolated ]]; then
+    opts+=(-e ROBOCAR_C1_FILTER=isolated)
+  fi
+  set -- --domain "$ROS_DOMAIN_ID" "$@"
 fi
 docker exec "${opts[@]}" "$id" robot-entrypoint python3 -m robocar_hardware.bench "$mode" "$@"
 if [[ $mode == shutdown ]]; then

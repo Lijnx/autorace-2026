@@ -1,6 +1,6 @@
 import math
 
-from robocar_lane.kinematics import (
+from motion_control.kinematics import (
     compute_pure_pursuit,
     evaluate_watchdog_and_mode,
     normalize_angle,

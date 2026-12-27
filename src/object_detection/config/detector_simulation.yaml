@@ -1,0 +1,20 @@
+detector_node:
+  ros__parameters:
+
+    backend: opencv
+    yolo_backend: pytorch
+    model_path: /ws/models/best.pt
+
+    camera_topic: /camera/image_raw
+
+    # auto selects CUDA when available, otherwise CPU.
+    device: auto
+
+    confidence: 0.25
+    image_size: 640
+    max_fps: 10.0
+    stale_timeout: 0.45
+
+    publish_debug: true
+    validate_classes: true
+    status_interval: 0.25

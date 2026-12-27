@@ -1,11 +1,14 @@
 """ROS 2 adapter for steering and the sensor watchdog."""
 import math
 from pathlib import Path
+import signal
+from threading import Event
 
 from ament_index_python.packages import get_package_share_directory
 import cv2
 from cv_bridge import CvBridge, CvBridgeError
 from geometry_msgs.msg import TwistStamped
+from nav_msgs.msg import Odometry
 from rcl_interfaces.msg import ParameterDescriptor
 import rclpy
 from rclpy.node import Node
@@ -21,15 +24,41 @@ from .vision import LaneDetector
 
 
 class LaneFollower(Node):
-    def __init__(self):
-        super().__init__('lane_follower')
+    def __init__(self, *, supervisor=None, **kwargs):
+        super().__init__('lane_follower', **kwargs)
+        self.supervisor = supervisor
         config = Path(get_package_share_directory('robocar_lane')) / 'config' / 'lane.yaml'
         defaults = yaml.safe_load(config.read_text())['lane_follower']['ros__parameters']
+        race = self.declare_parameter('race', False, ParameterDescriptor(read_only=True)).value
+        if race:
+            defaults.update(yaml.safe_load(config.with_name('race.yaml').read_text())
+                            ['lane_follower']['ros__parameters'])
         self.p = {
             key: self.declare_parameter(key, value, ParameterDescriptor(read_only=True)).value
             for key, value in defaults.items()
         }
         drive = self.declare_parameter('drive', False, ParameterDescriptor(read_only=True)).value
+        if drive and not self.get_parameter('use_sim_time').value:
+            raise ValueError('Drive is simulation-only. Physical preview requires drive:=false')
+        if supervisor and (drive or not race or self.get_parameter('use_sim_time').value):
+            raise ValueError('A hardware supervisor requires passive real-time race perception')
+        if race:
+            from mission_handlers.mission.mission_manager import MissionManager
+            from vision_msgs.msg import Detection2DArray
+            self.p['clock_skew'] = .025 if self.get_parameter('use_sim_time').value else 0.
+            if not (0 < self.p['speed'] <= .10 and 0 < self.p['max_yaw_rate'] <= .30
+                    and self.p['green_frames'] >= 3 and self.p['gate_frames'] >= 3
+                    and 0 < self.p['detector_timeout'] <= .5
+                    and 0 < self.p['odom_timeout'] <= .35
+                    and .02 <= self.p['margin_m'] <= .10
+                    and .20 <= self.p['gate_stop_m'] <= .46
+                    and 0 < self.p['gate_after_m'] < self.p['gate_limit_m'] <= 7.30
+                    and 0 < self.p['finish_limit_m'] <= 2.25
+                    and 0 < self.p['max_duration_s'] <= 240
+                    and 2.55 <= self.p['brake_m'] <= 2.8
+                    and self.p['brake_hold_s'] >= 1. and self.p['gate_wait_s'] >= .5):
+                raise ValueError('Unsafe race parameters')
+        self.race = MissionManager(self.p) if race else None
         if not (0 < self.p['speed'] <= .40 and 0 < self.p['max_yaw_rate'] <= 1.25
                 and 0 < self.p['camera_timeout'] <= .4 and 0 < self.p['scan_timeout'] <= .5
                 and .35 <= self.p['stop_range'] < self.p['clear_range']
@@ -48,13 +77,41 @@ class LaneFollower(Node):
         self.create_subscription(CameraInfo, '/camera/camera_info', self.on_info, sensor)
         self.create_subscription(Image, '/camera/image_raw', self.on_image, sensor)
         self.create_subscription(LaserScan, '/scan', self.on_scan, sensor)
+        if race:
+            self.create_subscription(Odometry, '/odom', self.on_odom, sensor)
+            self.create_subscription(Detection2DArray, '/perception/detections',
+                                     self.on_detections, 1)
+            self.create_subscription(String, '/motion_control/status', self.on_motion, 1)
+            self.mission_pub = self.create_publisher(String, '/mission/manager/status', 1)
+            self.light_pub = self.create_publisher(String, '/mission/traffic_light/status', 1)
+            self.gate_pub = self.create_publisher(String, '/mission/barrier/status', 1)
         self.debug_pub = self.create_publisher(Image, '/lane/debug', sensor)
         self.error_pub = self.create_publisher(Float32, '/lane/error_m', 1)
         status = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.status_pub = self.create_publisher(String, '/lane/status', status)
-        self.cmd_pub = self.create_publisher(TwistStamped, '/cmd_vel', 1) if drive else None
+        topic = '/state_machine/cmd_vel_raw' if race else '/cmd_vel'
+        self.cmd_pub = self.create_publisher(TwistStamped, topic, 1) if drive else None
         self.create_timer(.025, self.control)
         self.get_logger().info('Drive enabled' if drive else 'Preview only: no /cmd_vel publisher')
+
+    def on_motion(self, msg):
+        if self.race.phase != 'done' and msg.data not in ('RAW_CMD', 'WAITING', 'HOLD'):
+            self.race.fault = self.race.fault or msg.data
+
+    def on_detections(self, msg):
+        from mission_handlers.common.detection_utils import get_detection_confidence
+        stamp = Time.from_msg(msg.header.stamp).nanoseconds*1e-9
+        now = self.get_clock().now().nanoseconds*1e-9
+        if not -self.p['clock_skew'] <= now-stamp <= self.p['detector_timeout']:
+            return
+        labels = {d.id for d in msg.detections if get_detection_confidence(d) >= .5}
+        self.race.detections(stamp, labels)
+        light = self.race.light.upper()
+        if self.race.phase == 'wait_green' and light == 'GREEN':
+            light = ('GREEN_CONFIRMED' if self.race.green >= self.p['green_frames']
+                     else 'GREEN_CANDIDATE')
+        self.light_pub.publish(String(data=light))
+        self.gate_pub.publish(String(data=self.race.barrier.upper()))
 
     def on_info(self, msg):
         calibration = (msg.width, msg.height, tuple(msg.k), tuple(msg.d), msg.distortion_model)
@@ -73,16 +130,21 @@ class LaneFollower(Node):
     def on_image(self, msg):
         stamp = Time.from_msg(msg.header.stamp).nanoseconds * 1e-9
         now = self.get_clock().now().nanoseconds * 1e-9
-        if self.image_stamp is not None and stamp <= self.image_stamp <= now:
+        if self.image_stamp is not None and stamp <= self.image_stamp:
             return
         self.image_stamp = stamp
         self.error = self.yaw_rate = None
+        if self.race:
+            self.race.frame_ok = False
         if (self.detector is None or self.calibration[:2] != (msg.width, msg.height)
                 or now - stamp > self.p['camera_timeout']):
             return
         try:
             bgr = self.bridge.imgmsg_to_cv2(msg, 'bgr8')
-            lane = self.detector.detect(bgr)
+            at_finish = self.race is not None and self.race.phase in ('finish', 'cross_line')
+            lane = self.detector.detect(bgr, finish=at_finish)
+            if self.race:
+                self.race.image(stamp, bgr, lane, self.detector)
         except (CvBridgeError, cv2.error, ValueError) as exc:
             self.get_logger().error(str(exc), throttle_duration_sec=2.0)
             return
@@ -95,8 +157,22 @@ class LaneFollower(Node):
             self.debug_pub.publish(debug)
 
     def on_scan(self, msg):
-        self.scan_stamp = Time.from_msg(msg.header.stamp).nanoseconds * 1e-9
+        stamp = Time.from_msg(msg.header.stamp).nanoseconds * 1e-9
+        if self.scan_stamp is not None and stamp <= self.scan_stamp:
+            return
+        self.scan_stamp = stamp
         self.distance = front_range(msg, self.p['laser_yaw'], self.p['front_half_angle'])
+        if self.race:
+            self.race.scan(self.scan_stamp, msg)
+
+    def on_odom(self, msg):
+        pos = msg.pose.pose.position
+        q = msg.pose.pose.orientation
+        yaw = math.atan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z))
+        if not .98 < q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w < 1.02:
+            yaw = math.nan
+        self.race.odom(Time.from_msg(msg.header.stamp).nanoseconds*1e-9, (pos.x, pos.y, yaw),
+                       msg.twist.twist.linear.x, msg.twist.twist.angular.z)
 
     def publish(self, speed, yaw_rate):
         if self.cmd_pub is None:
@@ -110,6 +186,28 @@ class LaneFollower(Node):
 
     def control(self):
         now = self.get_clock().now().nanoseconds * 1e-9
+        if self.race:
+            if self.supervisor:
+                self.race.release = self.supervisor.allowed == self.race.phase
+                if self.count_publishers('/perception/detections') > 1:
+                    self.race.fault = 'detector_conflict'
+            if self.error is not None and self.yaw_rate is None:
+                self.yaw_rate = self.steering.update(self.error, self.image_stamp)
+            v, w, state = self.race.command(now, self.error, self.yaw_rate, self.distance)
+            if self.supervisor:
+                self.supervisor.observe(now, state, self.race.can_release, v, w)
+            if (self.cmd_pub and self.race.start is not None and self.race.phase != 'done'
+                    and self.count_publishers('/cmd_vel') != 1):
+                v, w, state = self.race.stop('publisher_conflict')
+            self.publish(v, w)
+            if state != self.state:
+                stamps = (self.race.image_stamp, self.race.scan_stamp, self.race.odom_stamp)
+                ages = [round(now-t, 3) if t is not None else None for t in stamps]
+                self.get_logger().info(f'{state} s={self.race.travel:.3f} t={now:.3f} ages={ages}')
+                self.state = state
+                self.status_pub.publish(String(data=state))
+                self.mission_pub.publish(String(data=state.upper()))
+            return
         reason = stop_reason(now, self.image_stamp, self.scan_stamp,
                              self.error, self.distance, self.p, self.blocked)
         if reason == 'obstacle':
@@ -134,12 +232,17 @@ def main(args=None):
     # Keep the ROS context alive until the last zero has been sent on Ctrl-C.
     rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     node = LaneFollower()
+    stopping = Event()
+    signal.signal(signal.SIGINT, lambda *_: stopping.set())
+    signal.signal(signal.SIGTERM, lambda *_: stopping.set())
+    executor = rclpy.executors.SingleThreadedExecutor()
+    executor.add_node(node)
     try:
-        rclpy.spin(node)
-    except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
-        pass
+        while rclpy.ok() and not stopping.is_set():
+            executor.spin_once(timeout_sec=.05)
     finally:
         if rclpy.ok():
             node.publish(0., 0.)
+        executor.shutdown()
         node.destroy_node()
         rclpy.try_shutdown()

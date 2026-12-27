@@ -1,6 +1,6 @@
 # robocar_lane · первый этап AutoRace 2026
 
-Контур [ПР13](https://ros.lms.ci.nsu.ru/practices/pr13) для Gazebo Jetty и ROS 2 Lyrical. При `drive:=true` едет по полосе сразу после получения надёжной цели и свежего скана. Останавливается перед стройкой. Светофор, торможение в зачётной зоне и остальные станции — [следующий этап](../../docs/roadmap.md).
+Контур [ПР13](https://ros.lms.ci.nsu.ru/practices/pr13) для Gazebo Jetty и ROS 2 Lyrical. При `drive:=true` едет по полосе сразу после получения надёжной цели и свежего скана. Останавливается перед стройкой. Для [круга со светофором, стройкой и шлагбаумом](../../docs/track.md) добавьте `race:=true`. Это включает [race.yaml](config/race.yaml), `detector_node`, автомат `MissionManager` и `motion_control_node`. `backend:=opencv` по умолчанию, `backend:=hybrid` требует весов и среды для YOLO.
 
 ## Как запустить
 

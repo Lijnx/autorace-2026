@@ -2,7 +2,7 @@
 
 Командный проект по [робототехнике](https://ros.lms.ci.nsu.ru/project/): автономное управление дифференциальным `robocar` по камере и лидару. Рабочее пространство ROS 2 Lyrical с трассой Gazebo Jetty.
 
-**Сейчас работает [ПР13](src/robocar_lane/README.md).** В симуляторе робот держит полосу, переезжает две неровности, проходит зигзаг и останавливается перед первым блоком стройки. В режиме движения стартует по готовности датчиков, без ожидания зелёного. Зачётные остановки, остальные станции и испытания на физическом роботе — [следующие этапы](docs/roadmap.md).
+**В Gazebo пройдены обе расстановки без парковки.** От начала разгона до пересечения финиша — 207,08 с с первым блоком слева и 206,64 с справа. [Измерения, кадры и условия](evidence/pr14/README.md) · [Интеграция и порядок испытаний](docs/track.md) · [План станций](docs/roadmap.md).
 
 [Видео проезда и остановок](evidence/pr13/pr13.mp4) · [Траектория](evidence/pr13/path.png) · [Графики](evidence/pr13/pr13.png) · [Регламент](https://ros.lms.ci.nsu.ru/project/autorace-2026)
 
@@ -36,6 +36,14 @@ ros2 launch robocar_lane robocar_lane.launch.py
 ros2 launch robocar_lane robocar_lane.launch.py drive:=true
 ```
 
+ПР13 стартует без светофора и останавливается перед стройкой. **Для круга без парковки** запустите вместо него:
+
+```bash
+ros2 launch robocar_lane robocar_lane.launch.py race:=true drive:=true headless:=true
+```
+
+В другом терминале того же симулятора запустите [цикл светофора и поднимите стрелу после остановки](docs/track.md#gazebo). По умолчанию используется OpenCV. В режиме просмотра `drive:=false` команд нет.
+
 ### WSL2 с WSLg и Docker
 
 Вместо нативной сборки можно запустить симуляцию на GPU из корня репозитория:
@@ -52,7 +60,9 @@ bash tools/docker/wsl-gpu.sh headless:=true drive:=true
 
 [Что проверили на роботе](docs/robot-status.md) · [Стенд Pixhawk, запуск и останов](docs/hardware.md#стенд-pixhawk)
 
-**24 декабря (UTC), физический робот: PreArm и Arm пройдены, в трёх испытаниях на подставке колёса не вращались.** [Удлинённый импульс](docs/robot-status.md#удлинённый-импульс-на-подставке) прерван защитой `no_progress`. Подтверждены Hold/Disarmed и блокировка Safety. Выезд на пол отложен.
+**На физическом роботе** проверены [метр по прямой](docs/robot-status.md#метровый-тест-с-i30), [остановка с продолжением и отдельные повороты](docs/robot-status.md#пауза-и-повороты). По одометрии: 51,6 см → Hold → 50,9 см, влево +90,30°, вправо −92,62°. Связка с поворотом проверена только программно. Автономный проезд трассы на роботе пока не проверяли.
+
+Образ стенда `autorace-robot:wrc-turn`. В Hold возможен остаточный сигнал на моторах. Для [подставки](docs/hardware.md#стендовый-тест-wrc) и [пола](docs/hardware.md#прямолинейные-тесты) с WRC действует одна общая попытка на загрузку Pixhawk. Каждый проезд по полу требует отдельного разрешения оператора.
 
 После сборки и [подготовки стенда](docs/hardware.md#стенд-pixhawk) команды `start` и `status --params` позволяют сверить связь и параметры. `bash tools/robot/robot.sh measure` записывает [минутный замер курса и положения](docs/hardware.md#проверка-курса-и-одометрии) в Hold/Disarmed при заблокированной Safety.
 
@@ -71,6 +81,8 @@ bash tools/robot/robot.sh preview
 
 ## Как устроен проект
 
+В ПР13:
+
 ```text
 /camera/image_raw + /camera/camera_info ─┐
 /scan ───────────────────────────────────┼→ lane_follower → /cmd_vel (TwistStamped)
@@ -79,9 +91,14 @@ bash tools/robot/robot.sh preview
 /cmd_vel → cmd_vel_adapter → /sim/cmd_vel (Twist) → ros_gz_bridge → Gazebo
 ```
 
+В гонке добавляются `/odom` и `/perception/detections`. Команды идут через `lane_follower → /state_machine/cmd_vel_raw → motion_control_node → /cmd_vel`. На физической машине выходом владеет операторский узел стенда.
+
 | Путь | Назначение |
 |---|---|
 | [src/robocar_lane](src/robocar_lane/) | Детектор, регулятор, защитная остановка, [параметры](src/robocar_lane/config/lane.yaml) и тесты |
+| [lane_vision](src/lane_vision/) · [object_detection](src/object_detection/) | Проекция на пол, ленты, светофор, флажок и стрела |
+| [lidar_perception](src/lidar_perception/) · [mission_handlers](src/mission_handlers/) | Короба, прогноз габарита, последовательность станций, линия и финиш |
+| [motion_control](src/motion_control/) | Ограничения, контроль свежести и единственный выход `/cmd_vel` в гонке Gazebo |
 | [src/robocar_hardware](src/robocar_hardware/) | Изолированный просмотр датчиков и отдельный стенд Pixhawk, собираются в [Dockerfile.robot](tools/docker/Dockerfile.robot) |
 | [src/simulation](src/simulation/) | Модель робота, трасса, мост ROS ↔ Gazebo, адаптер команд и пульт |
 | [docs](docs/) | [Симуляция](docs/simulation.md), [план семи станций](docs/roadmap.md), [перенос на робота](docs/hardware.md) |

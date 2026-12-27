@@ -24,13 +24,13 @@ bb7a38f9992c7f70a321cc38b2c8baa0bca9e5469823ee7e893dad3df4836ad9  runtime.zip" |
     mkdir src
     tar xf /deps/ardupilot.tar -C src --strip-components=2 Tools/ros2/ardupilot_msgs
     python3 -m zipfile -e /deps/runtime.zip src
-    cp -r /source/robocar_lane /source/robocar_hardware src/
+    cp -r /source/{robocar_lane,robocar_hardware,lane_vision,lidar_perception,mission_handlers,motion_control,object_detection} src/
     rm src/robocar_hardware/COLCON_IGNORE
     colcon build --symlink-install --base-paths src /source/simulation --packages-up-to robocar_hardware
     source install/setup.bash
     for scenario in "${@:-meter}"; do
       case "$scenario" in
-        meter|short|obstacle|stale_scan|stale_camera|stale_odom|invalid_front_range) ;;
+        meter|short|resume|left|right|corner|obstacle|stale_scan|stale_camera|stale_odom|invalid_front_range) ;;
         *) exit 2 ;;
       esac
       export GZ_PARTITION="meter_${scenario}_$RANDOM"
@@ -51,6 +51,14 @@ bb7a38f9992c7f70a321cc38b2c8baa0bca9e5469823ee7e893dad3df4836ad9  runtime.zip" |
       setsid gz topic --json-output -e -t /world/autorace_2026/dynamic_pose/info > poses.jsonl &
       recorder=$!
       rc=0
+      if [[ $scenario == left || $scenario == right || $scenario == corner ]]; then
+        # Fixed reference panels outside the manoeuvre for 360-degree scans.
+        for target in "rear -3.42 -1.84 0" "north -1.42 0.16 1.57" "south -1.42 -3.84 1.57"; do
+          read -r name x y yaw <<< "$target"
+          timeout 30 ros2 run ros_gz_sim create -world autorace_2026 -name "panel_$name" \
+            -file /tools/robot/sim/target.sdf -x "$x" -y "$y" -z 0.20 -Y "$yaw"
+        done
+      fi
       # A stationary reference surface like the far wall of the test area.
       if [[ $scenario != invalid_front_range ]]; then
         x=0.58
@@ -58,7 +66,7 @@ bb7a38f9992c7f70a321cc38b2c8baa0bca9e5469823ee7e893dad3df4836ad9  runtime.zip" |
         timeout 30 ros2 run ros_gz_sim create -world autorace_2026 \
           -file /tools/robot/sim/target.sdf -x "$x" -y -1.84 -z 0.20
       fi
-      timeout 150 python3 -u /tools/robot/sim/gazebo.py "$scenario" || rc=$?
+      timeout 300 python3 -u /tools/robot/sim/gazebo.py "$scenario" || rc=$?
       kill -TERM -- "-$recorder" || true
       wait "$recorder" || true
       kill -INT "$sim" || true

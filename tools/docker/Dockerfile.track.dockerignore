@@ -1,0 +1,17 @@
+**
+!local/vision_msgs-4.2.0.tar.gz
+!tools/docker/robot-entrypoint.sh
+!models/best.rknn
+!src/lane_vision/**
+!src/motion_control/**
+!src/lidar_perception/**
+!src/mission_handlers/**
+!src/images/**
+!src/object_detection/**
+!src/robocar_lane/**
+!src/robocar_hardware/**
+**/__pycache__
+**/.pytest_cache
+**/*.egg-info
+**/*.local.yaml
+src/robocar_hardware/COLCON_IGNORE

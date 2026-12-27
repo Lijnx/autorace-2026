@@ -1,4 +1,3 @@
-import time
 import math
 
 import cv2
@@ -7,6 +6,7 @@ import yaml
 
 import rclpy
 from rclpy.node import Node
+from rclpy.time import Time
 from rclpy.qos import qos_profile_sensor_data
 
 from sensor_msgs.msg import Image, LaserScan, CameraInfo
@@ -14,7 +14,7 @@ from nav_msgs.msg import OccupancyGrid
 from geometry_msgs.msg import Quaternion
 from ament_index_python.packages import get_package_share_directory
 
-from robocar_lane.vision import LaneDetector
+from lane_vision.vision import LaneDetector
 
 
 class FusedMap(Node):
@@ -77,13 +77,15 @@ class FusedMap(Node):
         self.get_logger().info('Costmap output: /perception/local_costmap')
 
     def load_camera_parameters(self):
-        package_path = get_package_share_directory('robocar_lane')
+        package_path = get_package_share_directory('lane_vision')
         with open(package_path + '/config/lane.yaml', 'r') as file:
             config = yaml.safe_load(file)
         self.camera_params = config['lane_follower']['ros__parameters']
 
     def on_camera_info(self, msg):
         if self.detector is not None:
+            return
+        if not (msg.k[0] > 0 and msg.k[4] > 0):
             return
 
         self.detector = LaneDetector(
@@ -126,14 +128,14 @@ class FusedMap(Node):
             observation = self.detector.detect(bgr)
             self.yellow_mask = observation.yellow.copy()
             self.white_mask = observation.white.copy()
-            self.camera_time = time.monotonic()
+            self.camera_time = Time.from_msg(msg.header.stamp).nanoseconds*1e-9
             self.camera_ready = True
         except Exception as error:
             self.get_logger().warning(f'Camera processing error: {error}')
 
     def on_scan(self, msg):
         self.scan = msg
-        self.scan_time = time.monotonic()
+        self.scan_time = Time.from_msg(msg.header.stamp).nanoseconds*1e-9
 
     def world_to_pixel(self, x, y):
         px = int(self.center - y * self.scale)
@@ -227,7 +229,7 @@ class FusedMap(Node):
             if np.isfinite(distance) and distance >= scan.range_min:
                 ray_length = min(float(distance), self.lidar_range)
                 is_hit = distance <= min(scan.range_max, self.lidar_range)
-            elif np.isinf(distance):
+            elif np.isposinf(distance):
                 ray_length = self.lidar_range
                 is_hit = False
             else:
@@ -288,6 +290,7 @@ class FusedMap(Node):
                 self.mark_ray(data, x, y, 0)
 
             for x, y in hits:
+                self.mark_ray(data, x, y, 0)
                 self.mark_cell(data, x, y, 100)
 
         if camera_live:
@@ -317,23 +320,24 @@ class FusedMap(Node):
             self.mark_cell(data, x, y, value)
 
     def publish_map(self):
-        now = time.monotonic()
+        now = self.get_clock().now().nanoseconds*1e-9
 
         scan_live = (
             self.scan is not None
             and self.scan_time is not None
-            and now - self.scan_time <= self.image_timeout
+            and 0 <= now - self.scan_time <= self.image_timeout
         )
         camera_live = (
             self.camera_ready
             and self.camera_time is not None
-            and now - self.camera_time <= self.image_timeout
+            and 0 <= now - self.camera_time <= self.image_timeout
         )
 
         image = np.zeros((self.size, self.size, 3), dtype=np.uint8)
 
         self.draw_grid(image)
-        self.draw_camera_boundaries(image)
+        if camera_live:
+            self.draw_camera_boundaries(image)
 
         if scan_live:
             self.draw_lidar(image)
