@@ -21,6 +21,7 @@ ros2 launch robocar_lane robocar_lane.launch.py drive:=true
 ```
 
 - `headless:=true` — без окон Gazebo и RViz, с GLX при установленном `DISPLAY` или EGL без него.
+- `race:=true parking:=true` — круг с [выбором клетки, выдержкой и выездом](../../docs/track.md#парковка). В Gazebo при манёвре нужны `/imu` с ориентацией в `imu_link` и `/odom`. Для движения добавьте `drive:=true`. По умолчанию парковка выключена.
 - `start_sim:=false` — запустить только узел к уже работающему миру. `use_sim_time` по умолчанию `true`. Для просмотра на роботе без `/clock`: `start_sim:=false use_sim_time:=false drive:=false`.
 - `params_file:=/полный/путь/к/файлу.yaml` — свой профиль с ключом `lane_follower.ros__parameters`. Настройки читаются при запуске. Для сравнения скопируйте [lane.yaml](config/lane.yaml), измените один параметр, верните одинаковую начальную позу и расстановку.
 

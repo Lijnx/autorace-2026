@@ -2,7 +2,7 @@
 
 Командный проект по [робототехнике](https://ros.lms.ci.nsu.ru/project/): автономное управление дифференциальным `robocar` по камере и лидару. Рабочее пространство ROS 2 Lyrical с трассой Gazebo Jetty.
 
-**В Gazebo пройдены обе расстановки без парковки.** От начала разгона до пересечения финиша — 148,40 с с первым блоком слева и 147,75 с справа. [Измерения, кадры и условия](evidence/pr14/README.md) · [Интеграция и порядок испытаний](docs/track.md) · [План станций](docs/roadmap.md).
+**В Gazebo пройдены четыре расстановки с парковкой и самостоятельным выездом.** От начала разгона до пересечения финиша — 190,67–191,07 с. Минимальный запас от корпуса до границы свободной клетки при остановке — 136,5 мм. [Измерения и кадры](evidence/pr14/README.md) · [Порядок испытаний](docs/track.md) · [План станций](docs/roadmap.md).
 
 [Видео проезда и остановок](evidence/pr13/pr13.mp4) · [Траектория](evidence/pr13/path.png) · [Графики](evidence/pr13/pr13.png) · [Регламент](https://ros.lms.ci.nsu.ru/project/autorace-2026)
 
@@ -11,7 +11,7 @@
 Клонируйте репозиторий в отдельный каталог: в его корне уже есть `src/` с решением и симулятором.
 
 ```bash
-git clone --branch feat/track-integration https://github.com/Lijnx/autorace-2026.git
+git clone --branch feat/parking https://github.com/Lijnx/autorace-2026.git
 cd autorace-2026
 ```
 
@@ -36,13 +36,13 @@ ros2 launch robocar_lane robocar_lane.launch.py
 ros2 launch robocar_lane robocar_lane.launch.py drive:=true
 ```
 
-ПР13 стартует без светофора и останавливается перед стройкой. **Для круга без парковки** запустите вместо него:
+ПР13 стартует без светофора и останавливается перед стройкой. **Для круга с парковкой** запустите вместо него:
 
 ```bash
-ros2 launch robocar_lane robocar_lane.launch.py race:=true drive:=true headless:=true
+ros2 launch robocar_lane robocar_lane.launch.py race:=true parking:=true drive:=true headless:=true
 ```
 
-В другом терминале того же симулятора запустите [цикл светофора и поднимите стрелу после остановки](docs/track.md#gazebo). По умолчанию используется OpenCV. В режиме просмотра `drive:=false` команд нет.
+Для круга без парковки уберите `parking:=true`. В другом терминале того же симулятора [задайте расстановку, запустите цикл светофора и поднимите стрелу после остановки](docs/track.md#gazebo). По умолчанию используется OpenCV. В режиме просмотра `drive:=false` команд нет.
 
 ### WSL2 с WSLg и Docker
 
@@ -57,6 +57,8 @@ bash tools/docker/wsl-gpu.sh headless:=true drive:=true
 ### Orange Pi 5 · запуск и диагностика
 
 **[Краткое руководство](docs/robot-quickstart.md) · [Запуск круга без парковки](docs/robot-quickstart.md#круг-без-парковки)**
+
+Первое испытание на трассе проводим на установленной версии `feat/track-integration` (`3228171`), без парковки. Ветка `feat/parking` добавляет [отдельный режим с задним ходом](docs/robot-quickstart.md#круг-с-парковкой). На Orange Pi его пока не устанавливали.
 
 Для [настроенного профиля гонки](docs/track.md#orange-pi-5) достаточно одного SSH-сеанса без USB. В очереди при мигающей Safety — `robot prepare-race`. После `READY FOR RACE` перенесите машину на старт. На красном, с разрешения на проезд и оператором у выключателя, разблокируйте Safety, выполните `robot race` и подтвердите `TRACK`. Дождитесь подтверждения красного перед переключением на зелёный. Номер загрузки и профиль читаются по DDS.
 
@@ -93,19 +95,20 @@ bash tools/robot/robot.sh preview
 /cmd_vel → cmd_vel_adapter → /sim/cmd_vel (Twist) → ros_gz_bridge → Gazebo
 ```
 
-В гонке добавляются `/odom` и `/perception/detections`. Команды идут через `lane_follower → /state_machine/cmd_vel_raw → motion_control_node → /cmd_vel`. На физической машине выходом владеет операторский узел стенда.
+В гонке добавляются `/odom` и `/perception/detections`, при парковке в Gazebo также `/imu`. Команды идут через `lane_follower → /state_machine/cmd_vel_raw → motion_control_node → /cmd_vel`. На физической машине выходом владеет операторский узел стенда.
 
 | Путь | Назначение |
 |---|---|
 | [src/robocar_lane](src/robocar_lane/) | Детектор, регулятор, защитная остановка, [параметры](src/robocar_lane/config/lane.yaml) и тесты |
 | [lane_vision](src/lane_vision/) · [object_detection](src/object_detection/) | Проекция на пол, ленты, светофор, флажок и стрела |
-| [lidar_perception](src/lidar_perception/) · [mission_handlers](src/mission_handlers/) | Короба, прогноз габарита, последовательность станций, линия и финиш |
+| [lidar_perception](src/lidar_perception/) · [mission_handlers](src/mission_handlers/) | Короба, прогноз габарита, последовательность станций, [парковка](docs/track.md#парковка), линия и финиш |
 | [motion_control](src/motion_control/) | Ограничения, контроль свежести и единственный выход `/cmd_vel` в гонке Gazebo |
 | [src/robocar_hardware](src/robocar_hardware/) | Изолированный просмотр датчиков и отдельный стенд Pixhawk, собираются в [Dockerfile.robot](tools/docker/Dockerfile.robot) |
 | [src/simulation](src/simulation/) | Модель робота, трасса, мост ROS ↔ Gazebo, адаптер команд и пульт |
 | [docs](docs/) | [Симуляция](docs/simulation.md), [план семи станций](docs/roadmap.md), [перенос на робота](docs/hardware.md) |
 | [tools](tools/) | Запуск в Docker и [оценка зазоров](tools/analysis/clearance.py) по записи поз |
 | [evidence/pr13](evidence/pr13/) | Видео, кадры детектора и результаты прогонов |
+| [evidence/pr14](evidence/pr14/) | Измерения полных кругов, кадры осмотра и траектории |
 
 После сборки запустите проверки из корня workspace. Для них не нужны GPU и работающий Gazebo.
 
