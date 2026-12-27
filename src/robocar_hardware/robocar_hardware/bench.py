@@ -38,7 +38,7 @@ def ns(stamp):
 def check_boot(directory, expected_boot, actual_boot):
     if (type(expected_boot) is not int or expected_boot <= 0
             or type(actual_boot) not in (int, float) or actual_boot != expected_boot):
-        raise RuntimeError(f'Проверьте STAT_BOOTCNT: DDS={actual_boot}, USB={expected_boot}')
+        raise RuntimeError(f'Проверьте STAT_BOOTCNT: DDS={actual_boot}, ожидалось {expected_boot}')
     if (directory / f'boot-{expected_boot}.once').exists():
         raise RuntimeError(f'Повторный Arm запрещён: загрузка {expected_boot}')
 
@@ -56,6 +56,16 @@ def reserve_wheel_test(directory, expected_boot, actual_boot):
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+@contextmanager
+def exclusive():
+    with open('/tmp/bench-forward.lock', 'a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError('Другой тест уже запущен') from exc
+        yield
 
 
 class Bench(Node):
@@ -152,9 +162,9 @@ class Bench(Node):
             raise RuntimeError(response.message)
         return response
 
-    def read_profile(self, extra=False, require_wrc=False, floor=False):
+    def read_profile(self, extra=False, require_wrc=False, floor=False, *, lap=False):
         profile = self.cfg['profile'].copy()
-        if self.track is not None:
+        if self.track is not None or lap:
             profile.update(self.cfg['track_profile'])
         keys = ['DDS_DOMAIN_ID', *profile]
         if extra:
@@ -379,7 +389,9 @@ class Bench(Node):
         self.floor_at_rest()
 
     def wrc_test(self, action, expected_boot, directory=Path('/wrc-attempts'), *,
-                 steady=False, watchdog=False, track=None):
+                 steady=False, watchdog=False, track=None, prepared=False):
+        if prepared and action != 'test-track':
+            raise ValueError('Подготовка действительна только для круга')
         if (track is not None) != (action in ('test-start', 'test-track')):
             raise ValueError('Для заезда нужен аппаратный контроллер трассы')
         floor = action in (*TARGETS, *TRIALS, 'check-floor') or track is not None
@@ -433,6 +445,11 @@ class Bench(Node):
         check_boot(directory, expected_boot, params.get('STAT_BOOTCNT'))
         if floor:
             self.rest = RestCheck(self.cfg)
+            if prepared:
+                # After carrying the rover, check the fresh odom stream and AP
+                # velocities together, before reserving this boot or arming.
+                self.rest.duration = max(self.rest.duration, 5.)
+                print('Проверка покоя после переноса: 5 с.', flush=True)
             if not self.wait(self.rest.duration + 1, lambda: self.rest_error or self.rest.ready()):
                 raise RuntimeError('Недостаточная частота одометрии в покое')
             before_arm(4)
@@ -449,6 +466,15 @@ class Bench(Node):
         prearm = self.create_client(Trigger, '/ap/prearm_check')
         if track is not None:
             track.wait_green(self, lambda: before_arm(4))
+            if prepared:
+                # The light can stay red for minutes. Re-read the counter before
+                # committing the attempt; never follow a reboot to a new number.
+                boot = self.request(self.params, GetParameters.Request(names=['STAT_BOOTCNT']))
+                if len(boot.values) != 1:
+                    raise RuntimeError('Нет STAT_BOOTCNT')
+                check_boot(directory, expected_boot, parameter_value_to_python(boot.values[0]))
+                before_arm(4)
+                track.confirm_green(self)
             if not track.clear(self):
                 raise RuntimeError('start_blocked')
         reserve_wheel_test(directory, expected_boot, params.get('STAT_BOOTCNT'))
@@ -770,11 +796,7 @@ def main():
             if args.action != 'check-floor' and (
                     not sys.stdin.isatty() or input(f'{prompt} Введите {token}: ') != token):
                 raise RuntimeError('Отменено')
-            with open('/tmp/bench-forward.lock', 'a') as lock:
-                try:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError as exc:
-                    raise RuntimeError('Другой тест уже запущен') from exc
+            with exclusive():
                 if args.action == 'test-wheels':
                     node.wheel_test(args.boot, steady=args.steady, watchdog=args.watchdog)
                 elif args.action in track_actions:

@@ -17,6 +17,7 @@ uart() {
 camera=false
 verified=false
 case "$mode $*" in
+  'prepare-race '|'race ') ;;
   'start '*)
     for arg in "$@"; do
       case "$arg" in
@@ -37,9 +38,41 @@ case "$mode $*" in
   'measure '*) ;;
   *) fail 'Допустимы: probe, start [--camera] [--ekf-verified], status [--params], measure, stop, shutdown, check-floor, test-forward, test-wheels, test-short, test-meter, test-resume, test-left, test-right, test-corner, test-start, test-track' ;;
 esac
-if [[ $mode == start || $mode == measure || $mode == check-floor || $mode == test-* ]]; then
+if [[ $mode == start || $mode == measure || $mode == check-floor || $mode == test-* || $mode == *race ]]; then
   [[ ${ROS_DOMAIN_ID:-} =~ ^(0|[1-9][0-9]{0,2})$ && $ROS_DOMAIN_ID -le 232 ]] ||
     fail 'Укажите ROS_DOMAIN_ID (0–232), согласованный с командой и DDS_DOMAIN_ID Pixhawk.'
+fi
+if [[ $mode == *race ]]; then
+  [[ $image == autorace-robot:lap && -d local/wrc-attempts ]] ||
+    fail 'Нужны образ lap и общий каталог попыток.'
+  for file in local/{camera.local.yaml,lane.local.yaml,focus.local.txt}; do
+    [[ -s $file ]] || fail "Проверьте $file"
+  done
+fi
+
+# Exclude other launches during the two-stage restart. Never block an emergency stop.
+if [[ $mode == *race || $mode == test-* || $mode == shutdown ]]; then
+  exec 9<.
+  flock -n 9 || fail 'Идёт подготовка или заезд.'
+fi
+if [[ $mode == prepare-race ]]; then
+  echo 'Робот должен стоять неподвижно, Safety должна мигать. Управление отключено.'
+  trap 'echo "Подготовка не завершена. Проверьте robot status и Hold/Disarmed перед robot shutdown." >&2' ERR
+  id=$(bash "$0" "$image" start --camera)
+  [[ $id =~ ^[0-9a-f]{64}$ ]] || fail 'Нет ID контейнера EKF'
+  boot=$(docker exec "$id" robot-entrypoint python3 -Bu -m robocar_hardware.race ekf "$ROS_DOMAIN_ID")
+  [[ $boot =~ ^[1-9][0-9]*$ ]] || fail 'Не получен STAT_BOOTCNT'
+  docker exec "$id" robot-entrypoint python3 -m robocar_hardware.bench shutdown
+  docker stop --timeout 12 "$id" >/dev/null
+  # docker stop can return before --rm releases the name.
+  for _ in {1..50}; do
+    if ! docker container inspect "$id" >/dev/null 2>&1; then break; fi
+    sleep .1
+  done
+  id=$(bash "$0" "$image" start --camera --ekf-verified)
+  [[ $id =~ ^[0-9a-f]{64}$ ]] || fail 'Нет ID контейнера /odom'
+  docker exec "$id" robot-entrypoint python3 -Bu -m robocar_hardware.race odom "$ROS_DOMAIN_ID" --boot "$boot"
+  exit 0
 fi
 if [[ $mode == probe || $mode == start ]]; then
   if docker container inspect "$name" >/dev/null 2>&1; then fail "Уже существует $name"; fi
@@ -51,7 +84,7 @@ if [[ $mode == probe || $mode == start ]]; then
   flags=(--rm --init --pull never --network none --cap-drop ALL --security-opt no-new-privileges
          --group-add "$(stat -Lc %g /dev/ttyS3)")
   docker run "${flags[@]}" -i --device /dev/ttyS3:/dev/ttyS3:r "$image" \
-    python3 -B - < tools/robot/probe.py
+    python3 -B - < tools/robot/probe.py >&2
   if [[ $mode == probe ]]; then exit 0; fi
 
   uart /dev/ttyS0 4:40
@@ -60,7 +93,7 @@ if [[ $mode == probe || $mode == start ]]; then
     fail 'Для гонки подключите общий каталог local/wrc-attempts действующего стенда.'
   fi
   mkdir -p -m 700 local/wrc-attempts
-  flags+=(--mount "type=bind,src=$PWD/local/wrc-attempts,dst=/wrc-attempts")
+  flags+=(--mount "type=bind,src=$(realpath -e local/wrc-attempts),dst=/wrc-attempts")
   args=(ap_estimator_verified:="$verified" camera:="$camera")
   if [[ $camera == true ]]; then
     video=${VIDEO_DEVICE:-/dev/video0}
@@ -93,6 +126,17 @@ info=$(docker inspect --type container -f \
   "$name") || fail 'Стенд не запущен.'
 read -r id owned network running <<< "$info"
 [[ $owned == 1 && $network == none && $running == true ]] || fail 'Неизвестный контейнер стенда.'
+if [[ $mode == race || $mode == test-track || $mode == test-start ]]; then
+  [[ $image == autorace-robot:lap &&
+     $(docker inspect -f '{{.Image}}' "$id") == "$(docker image inspect -f '{{.Id}}' "$image")" ]] ||
+    fail 'Проверьте ROBOT_IMAGE и перезапустите стенд с актуальным образом autorace-robot:lap.'
+fi
+if [[ $mode == race ]]; then
+  [[ -t 0 && -t 1 ]] || fail 'Для старта нужен терминал оператора.'
+  attempts=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/wrc-attempts"}}{{.Source}}{{end}}{{end}}' "$id")
+  [[ -n $attempts && "$attempts" -ef local/wrc-attempts ]] || fail 'Сменился каталог попыток.'
+  exec docker exec -it "$id" robot-entrypoint python3 -Bu -m robocar_hardware.race race "$ROS_DOMAIN_ID"
+fi
 if [[ $mode == measure ]]; then
   cmd=(docker exec "$id" robot-entrypoint python3 -m robocar_hardware.measure "$ROS_DOMAIN_ID")
   for arg in "$@"; do
@@ -120,11 +164,6 @@ if [[ $mode == check-floor ]]; then
 fi
 if [[ $mode == test-* ]]; then
   [[ -t 0 && -t 1 ]] || fail 'Проверка колёс требует терминала оператора.'
-  if [[ $mode == test-track || $mode == test-start ]]; then
-    [[ $image == autorace-robot:lap &&
-       $(docker inspect -f '{{.Image}}' "$id") == "$(docker image inspect -f '{{.Id}}' "$image")" ]] ||
-      fail 'Проверьте ROBOT_IMAGE и перезапустите стенд с актуальным образом autorace-robot:lap.'
-  fi
   opts=(-it)
   if [[ $mode == test-track && ${ROBOCAR_C1_FILTER:-} == isolated ]]; then
     opts+=(-e ROBOCAR_C1_FILTER=isolated)

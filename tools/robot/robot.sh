@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 # Preview and the Pixhawk bench have separate containers, devices and ROS graphs.
 set -eo pipefail
-repo=$(cd "$(dirname "$0")/../.." && pwd)
+repo=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)
 cd "$repo"
 image=${ROBOT_IMAGE:-autorace-robot:lyrical}
 mode=${1:-help}
 case "$mode" in
+  prepare-race|race)
+    if [[ $# != 1 ]]; then echo "Использование: robot $mode" >&2; exit 2; fi
+    export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-23}
+    exec bash tools/robot/bench.sh autorace-robot:lap "$mode"
+    ;;
   fetch-npu)
     mkdir -p local
     root=https://raw.githubusercontent.com/airockchip/rknn-toolkit2/2c723177a94fac65cbc036d722907ddbc91980cf/rknpu2/runtime/Linux/librknn_api
@@ -71,7 +76,7 @@ case "$mode" in
     ;;
   preview|camera|offline|track-preview|npu-preview) ;;
   *)
-    echo "Usage: bash tools/robot/robot.sh {fetch|build|fetch-track|build-track|track-preview|lidar-check|fetch-npu|build-npu|npu-preview|offline|camera|preview|check|probe|start|status|measure|stop|shutdown|check-floor|test-forward|test-wheels|test-short|test-meter|test-resume|test-left|test-right|test-corner|test-start|test-track}" >&2
+    echo "Usage: bash tools/robot/robot.sh {prepare-race|race|fetch|build|fetch-track|build-track|track-preview|lidar-check|fetch-npu|build-npu|npu-preview|offline|camera|preview|check|probe|start|status|measure|stop|shutdown|check-floor|test-forward|test-wheels|test-short|test-meter|test-resume|test-left|test-right|test-corner|test-start|test-track}" >&2
     exit 2
     ;;
 esac

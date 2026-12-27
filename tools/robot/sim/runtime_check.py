@@ -2,6 +2,7 @@
 import math
 import os
 from pathlib import Path
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -97,6 +98,8 @@ class Model(Node):
         self.states.publish(state)
 
     def params(self, request, response):
+        if self.scenario == 'floor_track_reboot' and list(request.names) == ['STAT_BOOTCNT']:
+            self.profile['STAT_BOOTCNT'] += 1
         response.values = [Parameter(k, value=self.profile[k]).get_parameter_value()
                            for k in request.names]
         return response
@@ -194,7 +197,8 @@ class Model(Node):
                 self.scan.ranges[589] = self.scan.ranges[590] = .00475
             if self.scenario == 'floor_track_recover':
                 self.scan.ranges[589] = .00475 if len(self.commands) >= 12 and not self.holds else 2.
-            if self.fault('floor_track_obstacle') or self.fault('floor_track_c1'):
+            if (self.fault('floor_track_obstacle') or self.fault('floor_track_c1')
+                    or self.fault('floor_track_race')):
                 self.scan.ranges[0] = .24
             self.lidar.publish(self.scan)
         if any(self.fault(k) for k in ('stale_odom', 'wheels_stale_odom', 'floor_stale_odom',
@@ -268,9 +272,36 @@ def check_resume(bench, model):
     print(f'resume: commands={len(model.commands)}, holds={model.holds}, no Arm calls')
 
 
+def check_race_cli(bench, model):
+    """Run both passive CLI stages, then allow one launch in an isolated PTY."""
+    attempts = Path('/wrc-attempts')
+    assert not list(attempts.iterdir())
+    base = [sys.executable, '-Bu', '-m', 'robocar_hardware.race']
+    domain = str(bench.domain)
+    boot = subprocess.check_output(base+['ekf', domain], text=True, timeout=16).strip()
+    assert boot == '85'
+    subprocess.run(base+['odom', domain, '--boot', boot], check=True, timeout=20)
+    assert not model.commands and not model.arm_requests and not model.guided_count
+    assert not list(attempts.iterdir()) and not bench.count_publishers('/cmd_vel')
+    model.green_at = time.monotonic()+10
+    result = subprocess.run(['script', '-qec', ' '.join(base+['race', domain]), '/dev/null'],
+                            input='TRACK\n', stdout=subprocess.PIPE, text=True, timeout=30)
+    print(result.stdout)
+    assert result.returncode == 1 and 'footprint' in result.stdout
+    assert model.arm_requests == [True, False] and model.guided_count == 1
+    assert model.mode == 4 and not model.armed and model.commands[-1] == 0.
+    assert (attempts/'boot-85.once').is_file()
+    repeat = subprocess.run(base+['race', domain], capture_output=True, text=True, timeout=6)
+    assert repeat.returncode == 1 and 'Повторный Arm' in repeat.stderr
+    print('Prepared without Arm, stopped at obstacle, same boot rejected')
+
+
 def check_floor(bench, model):
     case = model.scenario.removeprefix('floor_')
-    if case == 'track_holds':
+    if case == 'track_race':
+        check_race_cli(bench, model)
+        return
+    if case in ('track_holds', 'track_reboot', 'track_prepared'):
         from robocar_hardware.track import Track
 
         class ScriptedTrack(Track):
@@ -293,7 +324,17 @@ def check_floor(bench, model):
                 return now, phases[self.index], True, 0., 0.
 
         with TemporaryDirectory() as directory:
-            bench.wrc_test('test-track', 85, Path(directory), track=ScriptedTrack())
+            try:
+                bench.wrc_test('test-track', 85, Path(directory), track=ScriptedTrack(),
+                               prepared=case != 'track_holds')
+            except RuntimeError as exc:
+                if case != 'track_reboot' or 'STAT_BOOTCNT' not in str(exc):
+                    raise
+                assert not model.commands and not model.arm_requests and not model.guided_count
+                assert not list(Path(directory).iterdir())
+                print('Reboot before green: no attempt, no Guided or Arm')
+                return
+            assert case != 'track_reboot'
         assert model.arm_requests == [True, False]
         assert model.mode == 4 and not model.armed
         assert model.guided_count == model.hold_transitions == 3
