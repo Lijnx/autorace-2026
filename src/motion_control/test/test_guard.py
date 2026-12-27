@@ -46,3 +46,15 @@ def test_lap_limits():
     guard = CommandGuard(.25, .04, .30)
     guard.update(1., .301, 0., 1.)
     assert guard.output(1.) == (0., 0., 'command_limit')
+
+
+def test_gazebo_idle_sample_before_clock():
+    guard = CommandGuard(.25, .025, .30)
+    guard.update(453.196, 0., 0., 0.)
+    assert guard.output(0.) == (0., 0., 'WAITING')
+    guard.update(453.225, 0., 0., 453.225)
+    assert guard.output(453.225) == (0., 0., 'HOLD')
+    guard.update(453.25, .01, 0., 453.25)
+    assert guard.output(453.25)[0] == .01
+    guard.update(453.28, 0., 0., 0.)
+    assert guard.output(453.28) == (0., 0., 'invalid_stamp')

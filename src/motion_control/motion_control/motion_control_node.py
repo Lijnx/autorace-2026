@@ -31,6 +31,10 @@ class CommandGuard:
         elif not 0 <= v <= self.max_speed + 1e-6 or abs(w) > .300001:
             self.fault = 'command_limit'
         elif not -self.skew <= now - stamp <= self.timeout:
+            # Gazebo can deliver the first zero before /clock reaches this
+            # subscriber. Discard only that idle sample, never a motion command.
+            if now == 0. and self.stamp is None and v == w == 0. and stamp > 0.:
+                return
             self.fault = 'invalid_stamp'
         elif self.stamp is not None and stamp < self.stamp:
             self.fault = 'clock_reversed'
