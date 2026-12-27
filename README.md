@@ -2,7 +2,7 @@
 
 Командный проект по [робототехнике](https://ros.lms.ci.nsu.ru/project/): автономное управление дифференциальным `robocar` по камере и лидару. Рабочее пространство ROS 2 Lyrical с трассой Gazebo Jetty.
 
-**В Gazebo пройдены обе расстановки без парковки.** От начала разгона до пересечения финиша — 207,08 с с первым блоком слева и 206,64 с справа. [Измерения, кадры и условия](evidence/pr14/README.md) · [Интеграция и порядок испытаний](docs/track.md) · [План станций](docs/roadmap.md).
+**В Gazebo пройдены обе расстановки без парковки.** От начала разгона до пересечения финиша — 148,40 с с первым блоком слева и 147,71 с справа. [Измерения, кадры и условия](evidence/pr14/README.md) · [Интеграция и порядок испытаний](docs/track.md) · [План станций](docs/roadmap.md).
 
 [Видео проезда и остановок](evidence/pr13/pr13.mp4) · [Траектория](evidence/pr13/path.png) · [Графики](evidence/pr13/pr13.png) · [Регламент](https://ros.lms.ci.nsu.ru/project/autorace-2026)
 
@@ -11,7 +11,7 @@
 Клонируйте репозиторий в отдельный каталог: в его корне уже есть `src/` с решением и симулятором.
 
 ```bash
-git clone https://github.com/Lijnx/autorace-2026.git
+git clone --branch feat/track-integration https://github.com/Lijnx/autorace-2026.git
 cd autorace-2026
 ```
 
@@ -56,7 +56,7 @@ bash tools/docker/wsl-gpu.sh headless:=true drive:=true
 
 ### Orange Pi 5 · запуск и диагностика
 
-**[Краткое руководство: включение, тесты `robot.sh`, прямые команды ROS 2 и остановка](docs/robot-quickstart.md)**
+**[Краткое руководство](docs/robot-quickstart.md) · [Запуск круга без парковки](docs/robot-quickstart.md#круг-без-парковки)**
 
 [Что проверили на роботе](docs/robot-status.md) · [Стенд Pixhawk, запуск и останов](docs/hardware.md#стенд-pixhawk)
 
@@ -66,7 +66,7 @@ bash tools/docker/wsl-gpu.sh headless:=true drive:=true
 
 После сборки и [подготовки стенда](docs/hardware.md#стенд-pixhawk) команды `start` и `status --params` позволяют сверить связь и параметры. `bash tools/robot/robot.sh measure` записывает [минутный замер курса и положения](docs/hardware.md#проверка-курса-и-одометрии) в Hold/Disarmed при заблокированной Safety.
 
-На подставке `test-forward` проверяет габарит с запасом 5 см. `status` показывает координаты ближайшей точки внутри этой области. Свободные 60 см перед лидаром нужны только для [проездов по полу](docs/hardware.md#прямолинейные-тесты).
+На подставке `test-forward` проверяет габарит с запасом 5 см. `status` показывает координаты ближайшей точки внутри этой области. Свободные 60 см перед лидаром нужны для [стендовых проездов по полу](docs/hardware.md#прямолинейные-тесты). Для `test-start` и `test-track` образ `autorace-robot:lap` проверяет габарит по прогнозу на 0,65 с.
 
 `bash tools/robot/robot.sh start --camera` запускает камеру, лидар и связь с Pixhawk вместе, с отключённым управлением. [Прямолинейные тесты на 15 см и 1 м](docs/hardware.md#прямолинейные-тесты) требуют отдельного допуска. [Проверка в Gazebo](docs/simulation.md#проверка-метрового-теста) работает без робота.
 
