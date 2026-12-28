@@ -237,6 +237,9 @@ class Model(Node):
         t.twist.linear.x = self.speed*math.cos(self.yaw)
         t.twist.linear.y = self.speed*math.sin(self.yaw)
         t.twist.angular.z = self.rate
+        if self.scenario == 'floor_track_race' and not self.commands and time.monotonic() >= self.green_at:
+            # Boot 127: velocity estimate at a stationary start, before any command.
+            t.twist.linear.x = .0050807
         if self.fault('abnormal_velocity') or self.fault('wheels_abnormal_velocity'):
             t.twist.linear.y = -21.91  # previously observed on the stationary stand
         if self.scenario == 'floor_false_rest' or self.fault('floor_abnormal_velocity'):

@@ -57,6 +57,38 @@ def test_real_start_needs_red_then_green(race):
     assert cmd(race, 2.42)[2] == 'accelerate'
 
 
+def test_boot_127_stationary_ekf_during_arm(race):
+    race = MissionManager(race.p, supervised_start=True)
+    race.odom(1.25, (0., 0., 0.), 0., 0.)
+    race.image_stamp = race.scan_stamp = 1.25
+    race.points = np.empty((0, 2))
+    assert not race.release
+    for t in (1., 1.1, 1.2):
+        race.detections(t, {'traffic_light_green'})
+    assert cmd(race)[2] == 'wait_green' and race.can_release
+    for dt, x, vx in [(.430508, -.000605, .0050529), (.531447, -.000857, .0049872),
+                      (.632515, -.001030, .0050807), (.734491, -.001120, .0050397)]:
+        t = 1. + dt
+        race.odom(t, (x, 0., 0.), vx, -.001)
+        race.scan_stamp = race.image_stamp = t
+        race.detections(t, {'traffic_light_green'})
+        assert race.stationary is None
+        assert cmd(race, t) == (0., 0., 'wait_green') and race.can_release
+    race.release = True
+    assert cmd(race, t+.02)[2] == 'accelerate'
+    race.change('brake_hold')
+    race.odom(t+.1, (0., 0., 0.), .0050807, -.001)
+    assert race.stationary is None
+
+
+def test_unsupervised_start_still_requires_standstill(race):
+    for t in (1., 1.1, 1.2):
+        race.detections(t, {'traffic_light_green'})
+    race.odom(1.3, (0., 0., 0.), .0050807, -.001)
+    assert cmd(race, 1.3) == (0., 0., 'wait_green')
+    assert not race.can_release
+
+
 def test_scan_glitch_in_gate_hold_keeps_gate_closed(race):
     race.start = .1
     race.change('gate_wait')

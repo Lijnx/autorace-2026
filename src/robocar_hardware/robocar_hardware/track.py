@@ -131,7 +131,18 @@ class Track:
     def confirm_green(self, bench):
         _, state, ready, _, _ = self.decision(bench)
         if state != 'wait_green' or not ready:
-            raise RuntimeError('green_lost_before_arm')
+            reason = state if state != 'wait_green' else self.wait_reason or 'green_unconfirmed'
+            raise RuntimeError(f'green_lost_before_arm: {reason}')
+
+    def check_release(self, bench, phase, ready):
+        if not ready():
+            reason = 'not_ready'
+            if phase == 'wait_green':
+                reason = self.wait_reason or 'green_unconfirmed'
+            raise RuntimeError(f'release_lost: {phase}: {reason}')
+        if not self.clear(bench):
+            reason = 'invalid_scan' if self.points(bench) is None else 'path_blocked'
+            raise RuntimeError(f'release_lost: {phase}: {reason}')
 
     def drive(self, bench, publisher, select_mode, action):
         # A zero ends a Guided session. Only resume after a verified Hold.
@@ -156,12 +167,10 @@ class Track:
                 if previous == 'sensor_pause':
                     self.wait_sensors(bench, publisher, ready)
                 bench.resume(publisher, select_mode, ready=ready, timeout=60.)
-            if not ready() or not self.clear(bench):
-                raise RuntimeError('release_lost')
+            self.check_release(bench, previous, ready)
             with bench.enabled(publisher):
                 bench.floor_at_rest()
-                if not ready() or not self.clear(bench):
-                    raise RuntimeError('release_lost')
+                self.check_release(bench, previous, ready)
                 bench.rest = bench.pause_mode = None
                 self.allowed = previous
                 try:

@@ -73,7 +73,7 @@ class LaneFollower(Node):
                     and 2.55 <= self.p['brake_m'] <= 2.8
                     and self.p['brake_hold_s'] >= 1. and self.p['gate_wait_s'] >= .5):
                 raise ValueError('Unsafe race parameters')
-        self.race = MissionManager(self.p) if race else None
+        self.race = MissionManager(self.p, supervised_start=supervisor is not None) if race else None
         if not (0 < self.p['speed'] <= .40 and 0 < self.p['max_yaw_rate'] <= 1.25
                 and 0 < self.p['camera_timeout'] <= .4 and 0 < self.p['scan_timeout'] <= .5
                 and .35 <= self.p['stop_range'] < self.p['clear_range']

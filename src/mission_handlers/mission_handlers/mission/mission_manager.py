@@ -20,8 +20,9 @@ HOLDS = ('brake_hold', 'gate_wait', 'park_select', 'park_hold')
 
 
 class MissionManager:
-    def __init__(self, p):
+    def __init__(self, p, *, supervised_start=False):
         self.p = p
+        self.supervised_start = supervised_start
         self.phase = 'wait_green'
         self.fault = self.start = self.last_tick = None
         self.pose = self.odom_stamp = self.points = None
@@ -36,7 +37,7 @@ class MissionManager:
         self.closed_at_stop = False
         self.open_since = None
         self.light = self.barrier = 'unknown'
-        self.release = True  # physical supervisor holds this false until Guided/enable
+        self.release = not supervised_start  # physical supervisor authorizes motion after Guided/enable
         self.can_release = False
         self.recovery_scans = 0
         self.green_after = -math.inf
@@ -154,6 +155,9 @@ class MissionManager:
             self.heading_ready = heading is not None and math.isfinite(heading)
             if self.heading_ready and self.parking.origin is not None:
                 self.parking.update_heading(pose, heading)
+        if self.phase == 'wait_green' and self.supervised_start:
+            # Bench owns the continuous rest check until it grants release.
+            return
         if abs(velocity) > .005 or abs(spin) > .025:
             self.stationary = None
         elif self.stationary is None:
@@ -321,7 +325,8 @@ class MissionManager:
                 self.wait_reason = 'lost_lane'
             elif blocked(self.points, p['straight_speed'], 0., 0., lap=True):
                 self.wait_reason = 'footprint'
-            self.can_release = (not self.wait_reason and self.green_confirmed() and self.held(.25))
+            self.can_release = (not self.wait_reason and self.green_confirmed()
+                                and (self.supervised_start or self.held(.25)))
             if not self.can_release or not self.release:
                 return 0., 0., 'wait_green'
             self.start = now
