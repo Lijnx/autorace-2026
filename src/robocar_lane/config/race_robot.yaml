@@ -5,6 +5,9 @@ lane_follower:
     # Nose 10 cm before the near edge of the chequered strip.
     start_behind_m: 0.20
     start_white_min: 180
+    # Resolve competing white marks near speed bumps in the ground projection.
+    paired_lane_width_m: [0.38, 1.04]
+    pair_overlap_m: 0.05
     # C1 Standard: positive ranges below 50 mm count as missing rays.
     filter_c1_outliers: true
     # Narrow camera: give the C1 precedence after a stationary survey.

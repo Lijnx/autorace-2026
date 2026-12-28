@@ -36,6 +36,7 @@ def test_straight_despite_transverse_markings(detector, name):
 def test_start_mat_highlight_does_not_replace_white_tape(monkeypatch):
     profile = yaml.safe_load((HERE.parent/'config/race_robot.yaml').read_text())
     params = {**PARAMS, **profile['lane_follower']['ros__parameters']}
+    params.pop('paired_lane_width_m')  # Test the brightness guard in isolation.
     detector = LaneDetector([240., 0, 312, 0, 242., 233, 0, 0, 1], [], params)
     road = np.zeros((*detector.map.shape[:2], 3), np.uint8)
     # Boot 121: both tape components and a reflection next to the yellow tape.
@@ -47,6 +48,21 @@ def test_start_mat_highlight_does_not_replace_white_tape(monkeypatch):
     result = detector.detect(road, start=True)
     assert not result.white[40, 100] and result.yellow.any() and result.white.any()
     assert -.06 < result.error < 0
+
+
+def test_first_bend_white_patch_next_to_yellow(monkeypatch):
+    # Boot 123, MCAP 1798427596132998346 ns, ground projection during lost_lane.
+    road = frame('turn123_road')
+    monkeypatch.setattr(cv2, 'remap', lambda *args: road)
+    profile = yaml.safe_load((HERE.parent/'config/race_robot.yaml').read_text())
+    params = {**PARAMS, **profile['lane_follower']['ros__parameters']}
+    k = [240., 0, 312, 0, 242., 233, 0, 0, 1]
+    original = LaneDetector(k, [], dict(params, paired_lane_width_m=[])).detect(road)
+    assert original.error is None
+    result = LaneDetector(k, [], params).detect(road)
+    assert .04 < result.error < .09
+    assert result.yellow.any() and not result.white[:, :100].any()
+    assert np.array_equal(result.white[:, 150:], original.white[:, 150:])
 
 
 def test_steers_back_after_left_displacement(detector):

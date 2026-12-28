@@ -75,6 +75,28 @@ class LaneDetector:
                 accepted[i] = 255
         return accepted[labels]
 
+    def _paired_white(self, yellow, white):
+        """Resolve competing white marks using the width between inner edges."""
+        bounds = self.p.get('paired_lane_width_m')
+        if not bounds or not yellow.any() or not white.any():
+            return white
+        count, labels = cv2.connectedComponents(white)
+        if count <= 2:  # background and a single white tape
+            return white
+        # Width criterion from Eugen2255/autorace-team 97c1b6d, track_paired_tapes.
+        # Work in our ground projection. Keep the whole supported component,
+        # including the near part where the inner bend leaves the camera view.
+        lo, hi = np.asarray(bounds) * self.SCALE
+        left = yellow.shape[1] - 1 - np.argmax(yellow[:, ::-1], axis=1)
+        visible = yellow.any(axis=1)
+        paired = np.zeros(count, dtype=bool)
+        for i in range(1, count):
+            part = labels == i
+            width = part.argmax(axis=1) - left
+            support = visible & part.any(axis=1) & (lo <= width) & (width <= hi)
+            paired[i] = support.sum() >= self.p['pair_overlap_m'] * self.SCALE
+        return np.where(paired[labels], white, 0) if paired.any() else white
+
     def detect(self, bgr, *, finish=False, start=False):
         road = cv2.remap(bgr, self.map, None, cv2.INTER_NEAREST)
         hsv = cv2.cvtColor(road, cv2.COLOR_BGR2HSV)
@@ -86,6 +108,8 @@ class LaneDetector:
             # the yellow tape. Avoid changing thresholds on the rest of the lap.
             least = max(least, self.p.get('start_white_min', 0))
         white = self._boundary(hsv, 'white', finish, least)
+        if not start and not finish:
+            white = self._paired_white(yellow, white)
         result = Observation(yellow, white, road, None, None)
         if not (yellow.any() or white.any()):
             return result
