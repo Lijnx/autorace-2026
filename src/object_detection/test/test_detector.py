@@ -70,6 +70,29 @@ def test_four_pixel_red_core_on_boot_121():
         assert detector.detect(cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)) is None
 
 
+@pytest.mark.parametrize('rim', [224, 226])
+def test_green_led_with_clipped_core_boot_126(rim):
+    # 5x4 lamp crop from race 126, +0.644 s relative to boot-126.once.
+    hsv = np.zeros((480, 640, 3), np.uint8)
+    led = hsv[222:226, 141:146]
+    led[:] = [[(74, 215, 133), (79, 180, 201), (80, 191, 198), (77, 197, 181), (75, 248, 141)],
+              [(78, 132, 211), (91, 50, 253), (90, 56, 255), (86, 71, 255), (79, 138, 185)],
+              [(76, 127, 207), (82, 35, 255), (89, 34, 253), (87, 71, 255), (79, 126, 207)],
+              [(74, 200, 139), (77, 132, 221), (79, 140, rim), (80, 166, 211), (77, 243, 146)]]
+    detector = OpenCVBackend().traffic_light_detector
+
+    def detect():
+        return detector.detect(cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR))
+
+    assert detect()['class_name'] == 'traffic_light_green'
+    hsv[215:218, 142:145] = (2, 150, 255)
+    assert detect() is None  # conflicting red lamp
+    hsv[215:218, 142:145] = 0
+    led[1:3, 1:4] = 0
+    led[0, 0] = led[0, 4] = (0, 0, 255)
+    assert detect() is None  # bright neighbours outside the ring
+
+
 def test_hybrid_single_owner():
     class Model:
         def predict(self, image):

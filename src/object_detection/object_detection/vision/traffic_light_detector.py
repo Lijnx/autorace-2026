@@ -31,10 +31,21 @@ class TrafficLightDetector:
             r = max(round(6*scale), w)
             patch = value[max(0, y-r):y+h+r, max(0, x-r):x+w+r]
             pixels = mask[y:y+h, x:x+w] > 0
-            if value[y:y+h, x:x+w][pixels].max() < 230:
-                continue
+            brightness = value[y:y+h, x:x+w]
             colors = hue[y:y+h, x:x+w][pixels]
             color = np.median(np.where(colors >= 164, 0, colors))
+            if brightness[pixels].max() < 230:
+                # Boot 126: the green rim surrounds a clipped, nearly white
+                # LED core. Measure the core only inside the ring (as in
+                # autorace-team 97c1b6d, start_brake.lamp_color).
+                if (small or color < 40 or min(w, h) < 3 or np.mean(patch < 105) <= .73
+                        or not np.all((colors >= 40) & (colors <= 89))):
+                    continue
+                core = (brightness >= 240) & (sat[y:y+h, x:x+w] < 80)
+                inside = (pixels.cumsum(axis=0) > 0) & (pixels[::-1].cumsum(axis=0)[::-1] > 0)
+                inside &= (pixels.cumsum(axis=1) > 0) & (pixels[:, ::-1].cumsum(axis=1)[:, ::-1] > 0)
+                if np.count_nonzero(core & inside) < 2:
+                    continue
             # Boot 121: the bright red core is only 2x2 at 640x480. Keep the
             # existing minimum for green, amber and weakly coloured reflections.
             if small and (color >= 8 or min(w, h) < 2*scale
