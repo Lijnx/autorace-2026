@@ -170,7 +170,8 @@ class LaneFollower(Node):
                     return
             bgr = self.bridge.imgmsg_to_cv2(msg, 'bgr8')
             at_finish = self.race is not None and self.race.phase in ('finish', 'cross_line')
-            lane = self.detector.detect(bgr, finish=at_finish)
+            at_start = self.race is not None and self.race.phase in ('wait_green', 'accelerate')
+            lane = self.detector.detect(bgr, finish=at_finish, start=at_start)
             if self.race:
                 self.race.image(stamp, lane, self.detector, bgr)
                 self.image_stamp = stamp

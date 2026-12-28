@@ -75,12 +75,16 @@ class LaneDetector:
                 accepted[i] = 255
         return accepted[labels]
 
-    def detect(self, bgr, *, finish=False):
+    def detect(self, bgr, *, finish=False, start=False):
         road = cv2.remap(bgr, self.map, None, cv2.INTER_NEAREST)
         hsv = cv2.cvtColor(road, cv2.COLOR_BGR2HSV)
         share = self.p.get('tape_brightness_share', 0.)
         least = int(share * np.percentile(hsv[::2, ::4, 2], 95)) if share else 0
         yellow = self._boundary(hsv, 'yellow', least=least)
+        if start:
+            # A reflection on the green acceleration mat can run alongside
+            # the yellow tape. Avoid changing thresholds on the rest of the lap.
+            least = max(least, self.p.get('start_white_min', 0))
         white = self._boundary(hsv, 'white', finish, least)
         result = Observation(yellow, white, road, None, None)
         if not (yellow.any() or white.any()):

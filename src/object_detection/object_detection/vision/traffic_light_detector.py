@@ -24,7 +24,8 @@ class TrafficLightDetector:
         scale = width / 640
         matches = []
         for x, y, w, h, area in cv2.connectedComponentsWithStats(mask)[2][1:]:
-            if (not 5*scale**2 <= area <= 400*scale**2 or not .48 < w/h < 2
+            small = area < 5*scale**2
+            if (not 4*scale**2 <= area <= 400*scale**2 or not .48 < w/h < 2
                     or not .17*height < y < .47*height or abs(x-width/2) < .09*width):
                 continue
             r = max(round(6*scale), w)
@@ -34,6 +35,11 @@ class TrafficLightDetector:
                 continue
             colors = hue[y:y+h, x:x+w][pixels]
             color = np.median(np.where(colors >= 164, 0, colors))
+            # Boot 121: the bright red core is only 2x2 at 640x480. Keep the
+            # existing minimum for green, amber and weakly coloured reflections.
+            if small and (color >= 8 or min(w, h) < 2*scale
+                          or np.median(sat[y:y+h, x:x+w][pixels]) < 50):
+                continue
             if np.mean(patch < 105) > (.58 if color >= 40 else .73):
                 matches.append((x, y, w, h, area, color))
         if len(matches) != 1:

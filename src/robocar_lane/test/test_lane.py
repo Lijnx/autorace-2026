@@ -33,6 +33,22 @@ def test_straight_despite_transverse_markings(detector, name):
     assert abs(detector.detect(frame(name)).error) < .015
 
 
+def test_start_mat_highlight_does_not_replace_white_tape(monkeypatch):
+    profile = yaml.safe_load((HERE.parent/'config/race_robot.yaml').read_text())
+    params = {**PARAMS, **profile['lane_follower']['ros__parameters']}
+    detector = LaneDetector([240., 0, 312, 0, 242., 233, 0, 0, 1], [], params)
+    road = np.zeros((*detector.map.shape[:2], 3), np.uint8)
+    # Boot 121: both tape components and a reflection next to the yellow tape.
+    cv2.line(road, (92, 0), (75, 120), (60, 170, 230), 4)
+    cv2.line(road, (196, 0), (208, 116), (210, 210, 210), 4)
+    road[:76, 97:113] = (142, 145, 130)
+    monkeypatch.setattr(cv2, 'remap', lambda *args: road)
+    assert detector.detect(road).white[40, 100]
+    result = detector.detect(road, start=True)
+    assert not result.white[40, 100] and result.yellow.any() and result.white.any()
+    assert -.06 < result.error < 0
+
+
 def test_steers_back_after_left_displacement(detector):
     # 8 cm left of centre, parallel to the lane.
     error = detector.detect(frame('offset')).error

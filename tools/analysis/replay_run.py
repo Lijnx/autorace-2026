@@ -17,6 +17,7 @@ import yaml
 
 from lane_vision.vision import LaneDetector
 from lidar_perception.roadworks import scan_quality
+from object_detection.vision.traffic_light_detector import TrafficLightDetector
 
 
 def replay(path, output=None):
@@ -33,6 +34,8 @@ def replay(path, output=None):
                 bag.ConverterOptions('', ''))
     images = '/camera/image_raw/compressed'
     counts, lights, scans, strict = Counter(), Counter(), Counter(), Counter()
+    light_detector = TrafficLightDetector()
+    replay_lights, errors = Counter(), Counter()
     detector = previous = status = None
     phase = 'waiting'
     good = decoded = 0
@@ -56,7 +59,12 @@ def replay(path, output=None):
             decoded += 1
             if detector is None:
                 continue
-            lane = detector.detect(frame, finish=phase in ('finish', 'cross_line'))
+            start = phase in ('waiting', 'wait_green', 'accelerate', 'invalid_scan', 'stale_scan')
+            lane = detector.detect(frame, finish=phase in ('finish', 'cross_line'), start=start)
+            if start:
+                light = light_detector.detect(frame)
+                replay_lights[light['class_name'] if light else 'unknown'] += 1
+                errors[lane.error] += 1
             good += lane.error is not None
             key = phase, lane.error is not None
             if output and key not in saved:
@@ -84,6 +92,7 @@ def replay(path, output=None):
     print(f'Images: {decoded}, max gap {gap:.3f} s, lane targets (replay): {good}')
     print('C1 strict:', strict, 'current:', scans)
     print('Light:', lights, f'AP peaks: {speed:.4f} m/s, {spin:.4f} rad/s')
+    print('Start replay:', replay_lights, 'lane error (m):', errors.most_common(8))
     print('Topics:', counts)
     if (path/'result.txt').exists():
         print('Result:', (path/'result.txt').read_text().strip())

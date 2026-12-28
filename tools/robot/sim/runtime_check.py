@@ -454,7 +454,7 @@ def check_floor(bench, model):
             params = Path(directory)/'camera.yaml'
             params.write_text('lane_follower:\n  ros__parameters:\n    camera_pitch: 0.20\n')
             with perception(bench, params) as track:
-                assert track.scan_config['speed'] == .15 and track.scan_config['start_behind_m'] == .23
+                assert track.scan_config['speed'] == .15 and track.scan_config['start_behind_m'] == .20
                 if case == 'track_offcourse':
                     track.scan_config['traffic_timeout'] = 3.
                     try:

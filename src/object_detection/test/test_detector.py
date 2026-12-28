@@ -58,6 +58,18 @@ def test_clipped_red_led_and_dim_green_reflection():
     assert detector.detect(cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)) is None
 
 
+def test_four_pixel_red_core_on_boot_121():
+    # HSV of the illuminated 2x2 core at x=120, y=205 on the physical start.
+    hsv = np.zeros((480, 640, 3), np.uint8)
+    hsv[205:207, 120:122] = [[(1, 87, 255), (1, 115, 243)],
+                             [(3, 105, 255), (5, 56, 255)]]
+    detector = OpenCVBackend().traffic_light_detector
+    assert detector.detect(cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR))['class_id'] == 0
+    for color in [(70, 220, 255), (21, 200, 255), (2, 30, 255), (0, 100, 220)]:
+        hsv[205:207, 120:122] = color
+        assert detector.detect(cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)) is None
+
+
 def test_hybrid_single_owner():
     class Model:
         def predict(self, image):
