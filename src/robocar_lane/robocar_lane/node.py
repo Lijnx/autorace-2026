@@ -73,6 +73,12 @@ class LaneFollower(Node):
                     and 2.55 <= self.p['brake_m'] <= 2.8
                     and self.p['brake_hold_s'] >= 1. and self.p['gate_wait_s'] >= .5):
                 raise ValueError('Unsafe race parameters')
+            if self.p.get('measure_roadworks') and not (
+                    .25 < self.p['block_gap_min_m'] < self.p['block_gap_max_m'] <= .80
+                    and .20 <= self.p['block_entry_m'] <= .60
+                    and .08 <= self.p['block_depth_m'] <= .20
+                    and 0 < self.p['gap_share'] <= 1.):
+                raise ValueError('Invalid roadworks geometry')
         self.race = MissionManager(self.p, supervised_start=supervisor is not None) if race else None
         if not (0 < self.p['speed'] <= .40 and 0 < self.p['max_yaw_rate'] <= 1.25
                 and 0 < self.p['camera_timeout'] <= .4 and 0 < self.p['scan_timeout'] <= .5
@@ -271,6 +277,10 @@ class LaneFollower(Node):
                 ages = [round(now-t, 3) if t is not None else None for t in stamps]
                 if not self.supervisor or self.race.start is not None:
                     self.get_logger().info(f'{state} s={self.race.travel:.3f} t={now:.3f} ages={ages}')
+                if state == 'roadworks' and self.race.layout is not None:
+                    a, b, c = self.race.layout.near
+                    side = 'left' if self.race.side == 1 else 'right'
+                    self.get_logger().info(f'Blocks: first={side} gaps={b-a:.3f},{c-b:.3f} m')
                 if state == 'park_align':
                     parking = self.race.parking
                     cell = ('left', 'right')[parking.cell] if parking.cell is not None else 'unknown'

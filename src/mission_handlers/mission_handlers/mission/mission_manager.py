@@ -5,7 +5,8 @@ import cv2
 import numpy as np
 
 from lidar_perception.roadworks import (
-    absolute, block_pair, blocked, refine, relative, scan_points, scan_quality, slalom,
+    absolute, block_pair, blocked, measure_blocks, refine, relative, scan_points, scan_quality,
+    slalom, update_blocks,
 )
 from ..parking.station import Parking
 from ..barrier.barrier_handler import barrier_state
@@ -28,6 +29,7 @@ class MissionManager:
         self.pose = self.odom_stamp = self.points = None
         self.image_stamp = self.scan_stamp = None
         self.stationary = self.pair = self.finish = None
+        self.layout = None
         self.travel = self.entered = self.velocity = self.spin = 0.
         self.green = self.seen_open = self.seen_closed = self.pair_count = 0
         self.camera_fault = self.wait_reason = None
@@ -190,18 +192,27 @@ class MissionManager:
         if self.phase == 'park_select' and self.held(.20):
             self.parking.scan(self.pose, self.points)
         if self.phase == 'roadworks':
-            self.pair = refine(self.points, self.pose, self.pair, self.side, self.p)
+            if self.layout is not None:
+                self.layout = update_blocks(self.points, self.pose, self.pair, self.side, self.layout)
+            else:
+                self.pair = refine(self.points, self.pose, self.pair, self.side, self.p)
         if self.phase == 'track' and self.travel >= self.p['roadworks_after_m']:
-            pair = block_pair(self.points, self.p)
+            measured = self.p.get('measure_roadworks') and measure_blocks(self.points, self.p)
+            pair = measured[:2] if measured else block_pair(self.points, self.p)
             if pair is None:
                 self.pair_count = 0
                 return
             origin, side = pair
+            layout = measured[2] if measured else None
             estimate = absolute(origin, self.pose)
             if self.pair is not None:
                 dx, dy, dw = relative(estimate, self.pair)
                 if side != self.side or math.hypot(dx, dy) > .035 or abs(dw) > .065:
                     self.pair_count = 0
+                if (layout is None) != (self.layout is None) or (
+                        layout and max(abs(a-b) for a, b in zip(layout.near, self.layout.near)) > .05):
+                    self.pair_count = 0
+            self.layout = layout
             self.pair, self.side = estimate, side
             self.pair_count += 1
             if self.pair_count >= 3:
@@ -296,7 +307,7 @@ class MissionManager:
             if self.pause_since is None:
                 self.pause_since = now
             if self.phase == 'roadworks':
-                v, w = slalom(self.pose, self.pair, self.side, p)
+                v, w = slalom(self.pose, self.pair, self.side, p, self.layout)
             elif self.phase.startswith('park_'):
                 next_phase, v, w = self.parking.motion(self.phase, self.pose, lane_ready)
                 if next_phase in ('lost_lane', 'off_path') or (v < 0 and not self.rear_clear):
@@ -344,7 +355,9 @@ class MissionManager:
             x, y, yaw = relative(self.pose, self.pair)
             if abs(y) > .16 or abs(yaw) > .78:
                 return self.stop('off_path')
-            if x > 2*p['block_pitch_m']+.23:
+            last_edge = (self.layout.near[-1]+p['block_depth_m'] if self.layout is not None
+                         else 2*p['block_pitch_m'])
+            if x > last_edge+.23:
                 self.change('to_parking' if self.parking else 'to_gate')
         if self.phase == 'to_parking':
             if self.parking.origin is not None:
@@ -399,7 +412,7 @@ class MissionManager:
         if self.phase in ('brake_hold', 'gate_wait', 'done'):
             return 0., 0., self.phase
         if self.phase == 'roadworks':
-            v, w = slalom(self.pose, self.pair, self.side, p)
+            v, w = slalom(self.pose, self.pair, self.side, p, self.layout)
         elif not self.phase.startswith('park_'):
             if not lane_ready:
                 return self.pause(now, 'lost_lane')

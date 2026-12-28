@@ -8,6 +8,13 @@ lane_follower:
     # Resolve competing white marks near speed bumps in the ground projection.
     paired_lane_width_m: [0.38, 1.04]
     pair_overlap_m: 0.05
+    # Real boxes are placed by hand. Distances between front faces, metres.
+    measure_roadworks: true
+    block_gap_min_m: 0.38
+    block_gap_max_m: 0.72
+    block_entry_m: 0.44
+    block_depth_m: 0.125
+    gap_share: 0.90
     # C1 Standard: positive ranges below 50 mm count as missing rays.
     filter_c1_outliers: true
     # Narrow camera: give the C1 precedence after a stationary survey.

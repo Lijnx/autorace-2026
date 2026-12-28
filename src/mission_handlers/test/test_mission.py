@@ -9,6 +9,7 @@ import yaml
 
 from mission_handlers.mission.mission_manager import MissionManager
 from mission_handlers.stop_line.stop_line_handler import line_distance
+from lidar_perception.roadworks import absolute, block_pair, relative, update_blocks
 
 
 @pytest.fixture
@@ -29,6 +30,81 @@ def race():
 
 def cmd(m, t=1.25):
     return m.command(t, 0., 0., math.inf)
+
+
+def approach_128():
+    """C1 at -3.30, -3.22 and -3.10 s before footprint. Only the box rays, in mm."""
+    for start, left, right_start, right in (
+        (27, [1730, 1730, 1737, 1737, 1738, 1737, 1737, 618, 618, 609, 609, 610, 611,
+              611, 613, 615, 616, 616, 618, 619, 619, 619, 622, 625, 625, 627, 627,
+              627, 628, 629, 631, 631, 633, 636, 636, 637, 640, 640, 641],
+         -9, [1223, 1223, 1221, 1219, 1217, 1217, 1214, 1211, 1211, 1207, 1204, 1201,
+          1201, 1198, 1196, 1196]),
+        (28, [1727, 1727, 1727, 1727, 1727, 1719, math.inf, 604, 604, 601, 600, 600,
+              601, 603, 603, 604, 607, 609, 609, 610, 612, 614, 614, 615, 617, 617,
+              618, 619, 619, 622, 623, 625, 625, 627, 630, 630, 631, 631],
+         -9, [1212, 1212, 1209, 1207, 1207, 1206, 1202, 1202, 1197, 1194, 1192, 1192,
+          1189, 1188, 1184, 1184]),
+        (26, [1709, 1709, 1717, 1717, 1717, 1719, 1719, 1707, math.inf, 593, 593, 590,
+              591, 591, 592, 594, 596, 596, 598, 600, 600, 600, 601, 603, 603, 606,
+              608, 608, 609, 611, 611, 613, 615, 618, 618, 619, 621, 623, 623, 624],
+         -10, [1202, 1202, 1199, 1197, 1197, 1196, 1192, 1192, 1189, 1184, 1181, 1181,
+          1178, 1174, 1174, 1161]),
+    ):
+        ranges = np.full(720, math.inf)
+        ranges[start:start+len(left)] = np.array(left)/1000
+        ranges[right_start + np.arange(len(right))] = np.array(right)/1000
+        yield SimpleNamespace(ranges=ranges, angle_min=-math.pi, angle_increment=math.tau/719,
+                              range_min=.05, range_max=16.)
+
+
+@pytest.mark.parametrize('side', [1, -1])
+def test_boot_128_measured_roadworks(race, side):
+    profile = Path(__file__).resolve().parents[2] / 'robocar_lane/config/race_robot.yaml'
+    race.p.update(yaml.safe_load(profile.read_text())['lane_follower']['ros__parameters'])
+    race.start = 0.
+    race.travel = 8.55
+    race.change('track')
+    for i, scan in enumerate(approach_128()):
+        if side < 0:
+            scan.ranges = scan.ranges[::-1]
+        t = 1.35 + i*.1
+        race.odom(t, (.01*i, 0., 0.), .1, 0.)
+        race.scan(t, scan)
+        assert block_pair(race.points, race.p) is None
+        assert race.phase == ('track' if i < 2 else 'roadworks')
+    assert race.side == side
+    assert race.layout.near == pytest.approx((0., .587, 1.126), abs=.005)
+    assert relative(race.pose, race.pair)[0] == pytest.approx(-.45, abs=.005)
+    race.image_stamp = race.detector_stamp = t
+    assert cmd(race, t)[2] == 'roadworks'
+    # Kinematic continuation with a 0.04 rad registration error. The MCAP ends
+    # before the first block; these subsequent points are modelled, not a replay.
+    faces = np.array([(x + dx, sign*side*y)
+                       for x, sign in ((0., 1), (.58, -1), (1.125, 1))
+                       for dx in (0., .125) for y in np.linspace(.10, .275, 45)])
+    x, y, yaw = relative(race.pose, race.pair)
+    actual = (x+.01, y, yaw+side*.04)
+    rate = 0.
+    for step in range(450):
+        t += .05
+        race.odom(t, absolute((x, y, yaw), race.pair), .10, rate)
+        race.image_stamp = race.detector_stamp = race.scan_stamp = t
+        c, s = math.cos(actual[2]), math.sin(actual[2])
+        race.points = (faces-actual[:2]) @ np.array([[c, -s], [s, c]])
+        if step % 2 == 0:
+            race.layout = update_blocks(race.points, race.pose, race.pair, side, race.layout)
+        v, w, state = cmd(race, t)
+        if state == 'to_gate':
+            assert actual[0] > 1.125+.125+.213
+            break
+        assert state == 'roadworks' and v == .10 and abs(w) <= .30
+        rate += max(-.0375, min(.0375, w-rate))
+        delta = (v*.05, 0., rate*.05)
+        x, y, yaw = absolute(delta, (x, y, yaw))
+        actual = absolute(delta, actual)
+    else:
+        pytest.fail('Did not clear the last box')
 
 
 def test_three_distinct_green_frames_without_ambiguity(race):
