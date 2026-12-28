@@ -7,6 +7,7 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 import time
+from unittest.mock import patch
 
 from ardupilot_msgs.msg import Status
 from ardupilot_msgs.srv import ArmMotors, ModeSwitch
@@ -363,7 +364,7 @@ def check_floor(bench, model):
         check_race_cli(bench, model)
         return
     parking = case in ('track_park', 'track_park_obstacle', 'track_park_skip')
-    if case in ('track_holds', 'track_reboot', 'track_prepared') or parking:
+    if case in ('track_holds', 'track_reboot', 'track_prepared', 'track_slow_sync') or parking:
         from robocar_hardware.track import Track
 
         class ScriptedTrack(Track):
@@ -407,10 +408,20 @@ def check_floor(bench, model):
                 self.observe(now, phases[self.index], True, 0., 0.)
                 return self.latest
 
+        fsync = os.fsync
+        def slow_sync(fd):
+            # Boot 124: a blocked bench would lose /ap/time after 0.6 s.
+            previous = bench.received['/ap/status']
+            time.sleep(2.3)
+            assert bench.received['/ap/status'] > previous
+            assert not model.guided_count and not model.arm_requests and not model.commands
+            fsync(fd)
+
         with TemporaryDirectory() as directory:
             try:
-                bench.wrc_test('test-track', 85, Path(directory), track=ScriptedTrack(),
-                               prepared=case != 'track_holds')
+                with patch.object(os, 'fsync', slow_sync if case == 'track_slow_sync' else fsync):
+                    bench.wrc_test('test-track', 85, Path(directory), track=ScriptedTrack(),
+                                   prepared=case != 'track_holds')
             except RuntimeError as exc:
                 if case == 'track_park_obstacle' and str(exc) == 'track_footprint':
                     assert model.mode == 4 and not model.armed and model.commands[-1] == 0.

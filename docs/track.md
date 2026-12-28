@@ -101,7 +101,11 @@ python3 tools/robot/wrc.py lap --port COM7 --domain 23 --drive-power-off
 
 Для [отдельно разрешённого круга с парковкой](robot-quickstart.md#круг-с-парковкой) второй шаг — `robot race --parking` и подтверждение `PARK`. В режиме парковки добавляются паузы на осмотр и стоянку в клетке. При штатном прохождении это пять участков Guided с одним Arm; если клетка не определена — четыре.
 
-На каждую загрузку допускается одна попытка. После создания `boot-N.once` даже отказ PreArm расходует её. Один каталог меток должен использоваться для всех профилей. Он не отслеживает ручной Arm и сторонние программы. При неизвестной истории загрузки прервите подготовку. Единственный издатель `/cmd_vel` при движении — `bench_operator`. После нуля для возобновления обязательны Hold/Armed, проверка покоя от 0,25 с, Guided, `check_ready`, `enable_control` и новая команда. После отказа под тягой либо завершения запрашивается Disarm и проверяется Hold.
+На каждую загрузку допускается одна попытка. После создания `boot-N.once` даже отказ PreArm расходует её. Один каталог меток должен использоваться для всех профилей. Он не отслеживает ручной Arm и сторонние программы. При неизвестной истории загрузки прервите подготовку.
+
+Во время записи метки программа остаётся в Hold/Disarmed и продолжает обрабатывать сообщения Pixhawk и датчиков. В терминале выводится время сохранения. Ошибка записи или длительность свыше 5 с отменяют старт. Перед Guided заново проверяются состояние робота, зелёный сигнал и свободный путь.
+
+Единственный издатель `/cmd_vel` при движении — `bench_operator`. После нуля для возобновления обязательны Hold/Armed, проверка покоя от 0,25 с, Guided, `check_ready`, `enable_control` и новая команда. После отказа под тягой либо завершения запрашивается Disarm и проверяется Hold.
 
 Для отдельного испытания до тормозной зоны остаётся `robot test-start --boot N` (подтверждение `START 23 N`), для ручного запуска круга — `robot test-track --boot N` (`TRACK 23 N`). В этих диагностических режимах задайте `ROS_DOMAIN_ID` и `ROBOT_IMAGE=autorace-robot:lap`, выполните [ручную подготовку](robot-quickstart.md#2-проверка-без-тяги--терминал-a), сверьте `N` по USB и DDS и снимите USB. После переноса нужен `robot measure --seconds 5`. Эти тесты дополнительно проверяют покой за 3 с.
 
@@ -166,13 +170,15 @@ docker run --rm --network none --shm-size 256m \
   -e 'FASTDDS_BUILTIN_TRANSPORTS=SHM?sockets_size=8MB' \
   -v "$PWD/tools:/tools:ro" autorace-robot:lap bash -ec '
     for mode in track track_holds track_park track_park_skip track_park_obstacle \
-                track_prepared track_reboot track_offcourse track_glitches track_lane track_covered \
+                track_prepared track_slow_sync track_reboot track_offcourse track_glitches track_lane track_covered \
                 track_c1_noise track_c1 track_recover track_recover_camera track_recover_scan \
                 track_camera track_scan track_odom track_overspeed track_obstacle \
                 track_stalled track_safety track_disarm track_status; do
       python3 -Bu /tools/robot/sim/runtime_check.py "floor_$mode"
     done'
 ```
+
+`track_slow_sync` задерживает `fsync` на 2,3 с и проверяет приём статуса Pixhawk без Guided, Arm и команд до сохранения метки. Затем имитатор проходит три коротких участка.
 
 `track_c1_noise` добавляет десять коротких лучей на каждом обороте и проверяет проезд до тормозной зоны без пауз. `track_c1` при тех же выбросах подставляет рядом с ними препятствие в 24 см от лидара. `track_recover` закрывает 60° обзора спереди до перехода в Hold, `track_recover_scan` прерывает поток сканов.
 

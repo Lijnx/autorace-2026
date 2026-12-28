@@ -1,5 +1,6 @@
 """Operator commands. Only an explicit single-boot WRC trial may arm."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import fcntl
 import math
@@ -160,6 +161,22 @@ class Bench(Node):
                 return False
             rclpy.spin_once(self, timeout_sec=min(remaining, 0.05))
         return True
+
+    def reserve_attempt(self, directory, expected, actual, check_hold):
+        # fsync can take seconds while MCAP is being written. Only the disk
+        # operation runs in the worker; ROS callbacks stay on the bench thread.
+        start = time.monotonic()
+        with ThreadPoolExecutor(max_workers=1) as writer:
+            saved = writer.submit(reserve_wheel_test, directory, expected, actual)
+            while not saved.done():
+                check_hold()
+                rclpy.spin_once(self, timeout_sec=.02)
+            saved.result()
+        elapsed = time.monotonic() - start
+        print(f'Попытка №{expected} сохранена за {elapsed:.3f} с.', flush=True)
+        if elapsed > 5.:
+            raise RuntimeError('Запись попытки заняла больше 5 с, старт отменён')
+        check_hold()
 
     def request(self, client, req):
         if not self.wait(1.0, client.service_is_ready):
@@ -440,6 +457,8 @@ class Bench(Node):
 
         def before_arm(expected_mode):
             if not idle(expected_mode):
+                if self.fresh_status() is None:
+                    raise RuntimeError('До Arm нет свежих /ap/status или /ap/time')
                 raise RuntimeError(f'Ожидается Disarmed, режим {expected_mode}, без failsafe')
             self.check_graph()
             if floor:
@@ -495,8 +514,12 @@ class Bench(Node):
                 track.confirm_green(self)
             if not track.clear(self):
                 raise RuntimeError('start_blocked')
-        reserve_wheel_test(directory, expected_boot, params.get('STAT_BOOTCNT'))
-        before_arm(4)
+        self.reserve_attempt(directory, expected_boot, params.get('STAT_BOOTCNT'),
+                             lambda: before_arm(4))
+        if track is not None:
+            track.confirm_green(self)
+            if not track.clear(self):
+                raise RuntimeError('start_blocked')
         attempted = confirmed = False
         try:
             select_mode(15)
