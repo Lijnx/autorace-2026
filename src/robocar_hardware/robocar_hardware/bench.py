@@ -1,5 +1,6 @@
 """Operator commands. Only an explicit single-boot WRC trial may arm."""
 import argparse
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import fcntl
@@ -29,7 +30,7 @@ import yaml
 from .guard import (age, camera_error, footprint_blocked, footprint_hit, profile_errors, rover_error,
                     sensor_error, turn_clearance, valid_limits)
 from .meter import RestCheck, StraightRun, TARGETS, TRIALS, legs, stationary
-from .odometry import sample
+from .odometry import ekf_failure, sample
 
 
 def ns(stamp):
@@ -77,6 +78,7 @@ class Bench(Node):
         self.domain = self.context.get_domain_id()
         self.clock_ap = APClock()
         self.last = {}
+        self.ap_poses = deque(maxlen=3)
         self.received = {}
         self.scan_times = []
         self.camera_times = []
@@ -117,6 +119,9 @@ class Bench(Node):
         self.received[topic] = time.monotonic()
         if topic == '/ap/time':
             self.clock_jump |= self.clock_ap.observe(ns(msg), self.now(), self.received[topic])
+        elif topic == '/ap/pose/filtered':
+            position = msg.pose.position
+            self.ap_poses.append((ns(msg.header.stamp), position.x, position.y))
         elif topic == '/ap/status' and self.watch_track_arm:
             # A brief Safety or Disarm event can arrive during an RPC, before
             # the next motion tick. Never let a later good status erase it.
@@ -249,6 +254,18 @@ class Bench(Node):
                     f'{r*100:.1f} см от лидара, {math.degrees(a):+.1f}° (влево плюс)')
         print(f'Сектор ±{math.degrees(half):.1f}°: {info} (порог 60 см только для стенда)')
 
+    def estimator_failure(self):
+        twist = self.last.get('/ap/twist/filtered')
+        if twist is None or not self.ap_poses:
+            return ''
+        if abs(ns(twist.header.stamp)-self.ap_poses[-1][0]) > 150_000_000:
+            return ''
+        for topic in ('/ap/pose/filtered', '/ap/twist/filtered'):
+            if time.monotonic()-self.received[topic] > .35:
+                return ''
+        v = twist.twist.linear
+        return ekf_failure(self.ap_poses, math.hypot(v.x, v.y))
+
     def status(self, params):
         self.wait(3.0)
         print(f'ROS_DOMAIN_ID={self.domain} (граф контейнера)')
@@ -265,6 +282,8 @@ class Bench(Node):
                 else:
                     info = f'{msg.header.frame_id}, возраст {age(self.now(), msg):.3f} с'
             print(f'{topic}: {info}')
+        if problem := self.estimator_failure():
+            print(problem)
         if len(self.scan_times) >= 2 and self.scan_times[-1] > self.scan_times[0]:
             rate = (len(self.scan_times)-1)*1e9 / (self.scan_times[-1]-self.scan_times[0])
             print(f'C1: {rate:.2f} Гц')
@@ -376,6 +395,12 @@ class Bench(Node):
                              lap=self.track is not None)
         waiting = self.wait_perception and self.track is not None
         if error and not (waiting and error == 'stale_scan'):
+            if error == 'stale_odom' and waiting:
+                problem = self.estimator_failure()
+                if problem:
+                    raise RuntimeError(problem)
+                raise RuntimeError('stale_odom: нет свежей /odom. Проверьте robot status. '
+                                   'При Discontinuous AP pose повторите подготовку после robot shutdown.')
             if error == 'obstacle':
                 self.report_sector(self.last['/scan'])
             raise RuntimeError(error)

@@ -1,6 +1,7 @@
 from dataclasses import replace
 import math
 from pathlib import Path
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -10,7 +11,7 @@ import yaml
 
 from robocar_hardware import race
 from robocar_hardware.recording import recording
-from robocar_hardware.odometry import Sample
+from robocar_hardware.odometry import Sample, ekf_failure
 from robocar_hardware.track import Track, valid_lap_velocity
 
 
@@ -133,6 +134,28 @@ def test_ekf_drift_and_false_velocity():
     for change in (dict(x_m=.006), dict(vx_m_s=-24.52469), dict(yaw_rad=.02)):
         with pytest.raises(RuntimeError):
             race.check_rest(rows[:25]+[replace(rows[25], **change)]+rows[26:], CFG)
+
+
+def test_boot_129_missing_odom_after_ekf_divergence():
+    # First three AP poses, last paired AP speed, 20261228T050432Z-race-129-pwl8heic.
+    poses = [(1065373075000, -700.203674, -2403.173828),
+             (1065474180000, -700.602661, -2405.332520),
+             (1065576153000, -701.000916, -2407.491211)]
+    twist = Mock()
+    twist.header.stamp = SimpleNamespace(sec=1065, nanosec=576217000)
+    twist.twist.linear = SimpleNamespace(x=-3.7793858, y=-21.552053)
+    node = Mock(cfg=CFG, last={'/ap/twist/filtered': twist}, ap_poses=poses,
+                wait_perception=True, rest_error=None,
+                received=dict.fromkeys(('/ap/pose/filtered', '/ap/twist/filtered'), time.monotonic()))
+    node.estimator_failure = race.Bench.estimator_failure.__get__(node)
+    with pytest.raises(RuntimeError, match='ekf_diverged: Pixhawk сообщает 21.88'):
+        race.Bench.floor_sensors(node)
+    assert not ekf_failure(poses, .002)
+    assert not ekf_failure(poses[:2], 21.88)
+    assert not ekf_failure([*poses[:2], (poses[2][0], *poses[1][1:])], 21.88)
+    node.received['/ap/pose/filtered'] -= 1.
+    with pytest.raises(RuntimeError, match='stale_odom'):
+        race.Bench.floor_sensors(node)
 
 
 def test_sensor_timestamps():

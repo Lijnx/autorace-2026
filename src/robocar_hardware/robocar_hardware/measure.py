@@ -19,7 +19,7 @@ from rclpy.signals import SignalHandlerOptions
 from robocar_runtime.core import APClock, wrap
 from tf2_msgs.msg import TFMessage
 
-from .odometry import heading, sample, summarize
+from .odometry import ekf_failure, heading, sample, summarize
 
 
 def ns(stamp):
@@ -131,7 +131,7 @@ class Observer(Node):
             print('Замер начался.', file=sys.stderr, flush=True)
         self.samples.append(row)
 
-    def record(self, seconds):
+    def record(self, seconds, *, preparing=False):
         if self.get_parameter('use_sim_time').value:
             raise RuntimeError('Требуются реальные часы')
         deadline = time.monotonic() + 5.0
@@ -153,6 +153,12 @@ class Observer(Node):
             if mono - self.last_pair > 0.5 or mono > deadline:
                 topics = '/odom и /tf' if self.odom else '/ap/pose/filtered и /ap/twist/filtered'
                 raise RuntimeError(f'Нет непрерывной серии согласованных пар {topics}')
+            if preparing and not self.odom and len(self.samples) >= 3:
+                latest = self.samples[-1]
+                poses = [(s.stamp_ns, s.x_m, s.y_m) for s in self.samples[-3:]]
+                error = ekf_failure(poses, math.hypot(latest.vx_m_s, latest.vy_m_s))
+                if error:
+                    raise RuntimeError(error)
             if self.samples and self.samples[-1].stamp_ns - self.samples[0].stamp_ns >= seconds * 10**9:
                 return
 

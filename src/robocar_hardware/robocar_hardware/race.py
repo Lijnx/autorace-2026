@@ -116,7 +116,7 @@ def prepare(expected):
     READY.unlink(missing_ok=True)
     observer = Observer(odom=expected is not None)
     try:
-        observer.record(5)
+        observer.record(5, preparing=True)
         samples = observer.samples
     finally:
         observer.destroy_node()

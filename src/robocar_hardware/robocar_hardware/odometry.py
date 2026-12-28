@@ -5,6 +5,24 @@ import math
 from robocar_runtime.core import body_velocity, planar_pose, wrap, yaw_from_quaternion
 
 
+def ekf_failure(poses, speed):
+    """Explain a missing /odom or failed rest check using the upstream AP stream.
+
+    Two consecutive violations of runtime's 0.5 m step, with matching
+    implausible velocity. A single jump while carrying is not enough.
+    """
+    if len(poses) < 3 or not math.isfinite(speed) or speed <= 2.:
+        return ''
+    a, b, c = poses
+    for (t, x, y), (u, v, w) in ((a, b), (b, c)):
+        if not (0 < u-t <= 250_000_000 and math.hypot(v-x, w-y) > .5):
+            return ''
+    return (f'ekf_diverged: Pixhawk сообщает {speed:.2f} м/с, два скачка позы >0,5 м. '
+            'После остановки проверьте Hold/Disarmed и заблокируйте Safety. '
+            'Выполните robot shutdown, затем sudo poweroff. После выключения платы '
+            'перезапустите общее питание с неподвижным роботом и повторите robot prepare-race.')
+
+
 @dataclass(frozen=True)
 class Sample:
     stamp_ns: int
