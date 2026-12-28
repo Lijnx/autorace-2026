@@ -110,7 +110,12 @@ class Track:
                 reason = 'invalid_scan' if self.points(bench) is None else 'footprint'
             if reason:
                 if time.monotonic() >= report_at:
-                    print(f'Hold/Disarmed: {WAITING[reason]}. Жду восстановления.', flush=True)
+                    detail = ''
+                    if reason == 'invalid_scan' and '/scan' in bench.last:
+                        cause, share, gap = scan_quality(bench.last['/scan'], self.scan_config)
+                        detail = (f' ({cause or "новый скан уже принят"}, '
+                                  f'пригодно {share:.1%}, пропуск {math.degrees(gap):.1f}°)')
+                    print(f'Hold/Disarmed: {WAITING[reason]}{detail}. Жду восстановления.', flush=True)
                     report_at = time.monotonic()+5.
                 rclpy.spin_once(bench, timeout_sec=.04)
                 continue
@@ -315,7 +320,9 @@ def perception(bench: Bench, params=Path('/lane.yaml'), *, parking=False):
     if track.scan_config['parking'] != parking:
         lane.destroy_node()
         raise RuntimeError('Профиль парковки не совпадает с подтверждением')
-    if track.filter_c1_outliers:
+    if track.filter_c1_outliers or track.scan_config.get('filter_c1_outliers'):
+        track.filter_c1_outliers = True
+        track.scan_config['filter_c1_outliers'] = True
         lane.race.p['filter_c1_outliers'] = True
         print('C1: фильтрация одиночных выбросов ниже range_min активна.', flush=True)
     detector = DetectorNode()

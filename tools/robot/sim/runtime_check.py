@@ -206,7 +206,9 @@ class Model(Node):
             if self.scenario == 'floor_track_park_obstacle' and self.speed < -.035:
                 self.scan.ranges[360] = .12  # 25 cm behind the axle
             if self.scenario == 'floor_track_recover':
-                self.scan.ranges[589] = .00475 if len(self.commands) >= 12 and not self.holds else 2.
+                # Four adjacent short rays must still force a stop with the C1 filter.
+                for i in range(589, 593):
+                    self.scan.ranges[i] = .00475 if len(self.commands) >= 12 and not self.holds else 2.
             if (self.fault('floor_track_obstacle') or self.fault('floor_track_c1')
                     or self.fault('floor_track_race') or self.fault('floor_track_race_parking')):
                 self.scan.ranges[0] = .24
@@ -302,6 +304,8 @@ def check_resume(bench, model):
 
 def check_race_cli(bench, model):
     """Run both passive CLI stages, then allow one launch in an isolated PTY."""
+    import json
+
     attempts = Path('/wrc-attempts')
     assert not list(attempts.iterdir())
     base = [sys.executable, '-Bu', '-m', 'robocar_hardware.race']
@@ -311,6 +315,19 @@ def check_race_cli(bench, model):
     subprocess.run(base+['odom', domain, '--boot', boot], check=True, timeout=20)
     assert not model.commands and not model.arm_requests and not model.guided_count
     assert not list(attempts.iterdir()) and not bench.count_publishers('/cmd_vel')
+    root = Path('/runs')
+    existing = set(root.iterdir()) if root.is_dir() else set()
+    if model.scenario == 'floor_track_diagnose':
+        assert root.is_dir()
+        subprocess.run(base+['diagnose-start', domain], check=True, timeout=32)
+        assert not model.commands and not model.arm_requests and not model.guided_count
+        assert not list(attempts.iterdir()) and not bench.count_publishers('/cmd_vel')
+        run, = set(root.iterdir()) - existing
+        counts = json.loads((run/'summary.json').read_text())
+        assert not counts.get('/cmd_vel') and not counts.get('/ap/cmd_vel')
+        assert counts['/camera/image_raw/compressed'] >= 150 and counts['/scan'] >= 100
+        assert (run/'result.txt').read_text().strip() == 'completed'
+        return
     model.green_at = time.monotonic()+10
     parking = model.scenario == 'floor_track_race_parking'
     args = base+['race', domain]+(['--parking'] if parking else [])
@@ -323,6 +340,15 @@ def check_race_cli(bench, model):
     assert model.arm_requests == [True, False] and model.guided_count == 1
     assert model.mode == 4 and not model.armed and model.commands[-1] == 0.
     assert (attempts/'boot-85.once').is_file()
+    if root.is_dir():
+        run, = set(root.iterdir()) - existing
+        assert 'footprint' in (run/'result.txt').read_text()
+        counts = json.loads((run/'summary.json').read_text())
+        for topic in ('/cmd_vel', '/ap/cmd_vel', '/ap/status', '/ap/twist/filtered',
+                      '/camera/image_raw/compressed', '/camera/camera_info', '/scan', '/odom',
+                      '/perception/detections', '/mission/traffic_light/status', '/lane/error_m'):
+            assert counts[topic] > 0, topic
+        assert list((run/'bag').glob('*.mcap'))
     repeat = subprocess.run(base+['race', domain], capture_output=True, text=True, timeout=6)
     assert repeat.returncode == 1 and 'Повторный Arm' in repeat.stderr
     print('Prepared without Arm, stopped at obstacle, same boot rejected')
@@ -330,7 +356,7 @@ def check_race_cli(bench, model):
 
 def check_floor(bench, model):
     case = model.scenario.removeprefix('floor_')
-    if case in ('track_race', 'track_race_parking'):
+    if case in ('track_race', 'track_race_parking', 'track_diagnose'):
         check_race_cli(bench, model)
         return
     parking = case in ('track_park', 'track_park_obstacle', 'track_park_skip')

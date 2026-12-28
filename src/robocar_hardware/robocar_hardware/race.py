@@ -1,9 +1,11 @@
 """Passive race preparation and an explicit, single-boot operator start."""
 import argparse
+from collections import Counter
 from contextlib import redirect_stdout
 import math
 from pathlib import Path
 import sys
+import time
 
 import rclpy
 from rclpy.signals import SignalHandlerOptions
@@ -12,6 +14,7 @@ from .bench import Bench, check_boot, exclusive
 from .measure import Observer, require_hold
 from .meter import RestCheck
 from .odometry import summarize
+from .recording import recording
 
 
 ATTEMPTS = Path('/wrc-attempts')
@@ -131,6 +134,66 @@ def prepare(expected):
         bench.destroy_node()
 
 
+def diagnose(domain, seconds=15.):
+    """Observe the normal start scene without entering the WRC/Arm code path."""
+    from lidar_perception.roadworks import scan_quality
+    from std_msgs.msg import Float32, String
+    from .track import perception
+
+    boot = prepared_boot(domain)
+    print(f'Диагностика, Pixhawk №{boot}, домен {domain}. Safety мигает. Без Arm.', flush=True)
+    with recording(domain, boot, 'diagnose') as path:
+        if path is None:
+            raise RuntimeError('Для диагностики нужна запись')
+        bench = Bench(camera=True)
+        try:
+            lights, scans, reasons = Counter(), Counter(), Counter()
+            targets = []
+            bench.create_subscription(Float32, '/lane/error_m', lambda m: targets.append(m.data), 10)
+            bench.create_subscription(String, '/mission/traffic_light/status',
+                                      lambda m: lights.update([m.data]), 10)
+            with perception(bench) as track:
+                bench.wait(1.5)
+                bench.check_graph()
+                bench.confirm_hold(disarmed=True)
+                checked_boot(bench.read_profile(floor=True, require_wrc=True, lap=True)
+                             .get('STAT_BOOTCNT'), boot)
+                targets.clear()
+                lights.clear()
+                frames = len(bench.camera_times)
+                last_scan = None
+                speed = spin = 0.
+                end = time.monotonic()+seconds
+                print(f'Запись {seconds:g} с. Оставьте робота неподвижным.', flush=True)
+                while time.monotonic() < end:
+                    rclpy.spin_once(bench, timeout_sec=.04)
+                    status = bench.fresh_status()
+                    if status is None or '/ap/cmd_vel' in bench.last or track.emergency:
+                        raise RuntimeError('Проверьте статус Pixhawk и выходы')
+                    require_hold(status)
+                    if '/ap/twist/filtered' in bench.last:
+                        twist = bench.last['/ap/twist/filtered'].twist
+                        speed = max(speed, math.hypot(twist.linear.x, twist.linear.y))
+                        spin = max(spin, abs(twist.angular.z))
+                    scan = bench.last.get('/scan')
+                    if scan is not None and scan is not last_scan:
+                        last_scan = scan
+                        cause, _, _ = scan_quality(scan, track.scan_config)
+                        scans[cause or 'valid'] += 1
+                        if track.latest:
+                            reasons[track.wait_reason or track.latest[1]] += 1
+                bench.check_graph()
+                print(f'C1: {dict(scans)}; состояние при сканах: {dict(reasons)}')
+                print(f'Полоса: {len(targets)} целей, {len(bench.camera_times)-frames} кадров; '
+                      f'светофор: {dict(lights)}, красный подтверждён: {track.red_confirmed}')
+                print(f'Pixhawk: максимум {speed:.4f} м/с, {spin:.4f} рад/с')
+                bench.confirm_hold(disarmed=True)
+        finally:
+            bench.destroy_node()
+    if not (path/'summary.json').is_file():
+        raise RuntimeError('Проверьте целостность записи')
+
+
 def race(domain, *, parking=False):
     boot = prepared_boot(domain)
     scenario = 'с парковкой и задним ходом' if parking else 'без парковки'
@@ -141,18 +204,19 @@ def race(domain, *, parking=False):
             'Трасса свободна, USB снят, Safety горит постоянно, оператор у выключателя. '
             f'Для разрешения этого проезда введите {confirm}: ') != confirm:
         raise RuntimeError('Отменено')
-    from .track import perception
-    bench = Bench(camera=True)
-    try:
-        with perception(bench, parking=parking) as track:
-            bench.wrc_test('test-track', boot, track=track, prepared=True)
-    finally:
-        bench.destroy_node()
+    with recording(domain, boot, 'parking' if parking else 'race'):
+        from .track import perception
+        bench = Bench(camera=True)
+        try:
+            with perception(bench, parking=parking) as track:
+                bench.wrc_test('test-track', boot, track=track, prepared=True)
+        finally:
+            bench.destroy_node()
 
 
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
-    parser.add_argument('action', choices=('ekf', 'odom', 'race'))
+    parser.add_argument('action', choices=('ekf', 'odom', 'race', 'diagnose-start'))
     parser.add_argument('domain', type=int)
     parser.add_argument('--boot', type=int)
     parser.add_argument('--parking', action='store_true')
@@ -168,6 +232,8 @@ def main():
         with exclusive():
             if args.action == 'race':
                 race(args.domain, parking=args.parking)
+            elif args.action == 'diagnose-start':
+                diagnose(args.domain)
             else:
                 with redirect_stdout(sys.stderr):
                     boot = prepare(args.boot)

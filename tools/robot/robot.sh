@@ -6,9 +6,9 @@ cd "$repo"
 image=${ROBOT_IMAGE:-autorace-robot:lyrical}
 mode=${1:-help}
 case "$mode" in
-  prepare-race|race)
+  prepare-race|race|diagnose-start)
     if [[ $# != 1 && ! ($mode == race && $# == 2 && $2 == --parking) ]]; then
-      echo 'Использование: robot prepare-race или robot race [--parking]' >&2
+      echo 'Использование: robot prepare-race, robot diagnose-start или robot race [--parking]' >&2
       exit 2
     fi
     export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-23}
@@ -79,7 +79,7 @@ case "$mode" in
     ;;
   preview|camera|offline|track-preview|npu-preview) ;;
   *)
-    echo "Usage: bash tools/robot/robot.sh {prepare-race|race|fetch|build|fetch-track|build-track|track-preview|lidar-check|fetch-npu|build-npu|npu-preview|offline|camera|preview|check|probe|start|status|measure|stop|shutdown|check-floor|test-forward|test-wheels|test-short|test-meter|test-resume|test-left|test-right|test-corner|test-start|test-track}" >&2
+    echo "Usage: bash tools/robot/robot.sh {prepare-race|diagnose-start|race|fetch|build|fetch-track|build-track|track-preview|lidar-check|fetch-npu|build-npu|npu-preview|offline|camera|preview|check|probe|start|status|measure|stop|shutdown|check-floor|test-forward|test-wheels|test-short|test-meter|test-resume|test-left|test-right|test-corner|test-start|test-track}" >&2
     exit 2
     ;;
 esac

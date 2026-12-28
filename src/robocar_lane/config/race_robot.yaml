@@ -3,6 +3,8 @@ lane_follower:
     # Eugen2255/autorace-team 97c1b6d, robocar_real.yaml. Intrinsics and
     # extrinsics still come from our CameraInfo and local/lane.local.yaml.
     start_behind_m: 0.23
+    # C1 Standard, Orange Pi: exclude only isolated sub-minimum returns.
+    filter_c1_outliers: true
     # Narrow camera: give the C1 precedence after a stationary survey.
     parking_lidar_s: 0.5
     yellow_low: [10, 58, 60]

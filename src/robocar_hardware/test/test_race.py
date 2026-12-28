@@ -9,11 +9,44 @@ import pytest
 import yaml
 
 from robocar_hardware import race
+from robocar_hardware.recording import recording
 from robocar_hardware.odometry import Sample
 from robocar_hardware.track import Track, valid_lap_velocity
 
 
 CFG = yaml.safe_load((Path(__file__).resolve().parents[1] / 'config/bench.yaml').read_text())
+
+
+def test_recording_unavailable_does_not_swallow_controller_fault(tmp_path):
+    with pytest.raises(RuntimeError, match='emergency_stop'):
+        with recording(23, 121, 'race', tmp_path/'missing') as path:
+            assert path is None
+            raise RuntimeError('emergency_stop')
+
+
+def test_diagnostic_requires_prepared_boot_before_capture(monkeypatch):
+    recorder = Mock()
+    monkeypatch.setattr(race, 'recording', recorder)
+    monkeypatch.setattr(race, 'prepared_boot', Mock(side_effect=RuntimeError('not prepared')))
+    with pytest.raises(RuntimeError, match='not prepared'):
+        race.diagnose(23)
+    recorder.assert_not_called()
+
+
+def test_c1_boot_121_short_group_and_nearby_return():
+    # 28 Dec, c1-JUpnKqO9.npz, scan 1. Adjacent bins outside the excerpt are empty.
+    scan = SimpleNamespace(ranges=np.full(720, math.inf), angle_min=-math.pi,
+                           angle_increment=math.tau/719, range_min=.05, range_max=16.)
+    scan.ranges[237:239] = .0125
+    scan.ranges[242:246] = [7.5865, 7.5865, 7.6025, 7.6025]
+    bench = SimpleNamespace(cfg=CFG, last={'/scan': scan})
+    track = Track()
+    track.filter_c1_outliers = False
+    assert not track.clear(bench)
+    track.filter_c1_outliers = True
+    assert track.clear(bench)
+    scan.ranges[239] = .15
+    assert not track.clear(bench)
 
 
 def test_real_turn_and_abnormal_lap_velocities():

@@ -144,7 +144,9 @@ class Bench(Node):
                 elif topic == '/ap/twist/filtered':
                     v = msg.twist
                     if not (math.hypot(v.linear.x, v.linear.y) < .02 and abs(v.angular.z) < .04):
-                        raise RuntimeError('ap_not_stationary')
+                        raise RuntimeError(
+                            f'ap_not_stationary: vx={v.linear.x:.4f}, vy={v.linear.y:.4f} м/с, '
+                            f'wz={v.angular.z:.4f} рад/с')
                 elif topic in ('/scan', '/camera/image_raw', '/ap/cmd_vel'):
                     self.floor_at_rest()
             except (RuntimeError, ValueError) as exc:
