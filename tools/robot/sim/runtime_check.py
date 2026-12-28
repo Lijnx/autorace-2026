@@ -70,7 +70,14 @@ class Model(Node):
             self.profile.update(cfg['track_profile'])
             self.green_at = time.monotonic() + 6.
             red = cv2.imread('/ws/src/images/traffic_light_red.png')
-            self.red = cv2.resize(red, (640, 480), interpolation=cv2.INTER_AREA).tobytes()
+            red = cv2.resize(red, (640, 480), interpolation=cv2.INTER_AREA)
+            if scenario in ('floor_track_race', 'floor_track_race_parking'):
+                # The signal fixture starts beyond the strip. Add the two
+                # chequered rows seen from the alignment position for the CLI.
+                for i in range(-6, 6):
+                    u, v = 320+58*i, 295+26*(i % 2)
+                    cv2.rectangle(red, (u, v), (u+56, v+24), (242, 242, 242), -1)
+            self.red = red.tobytes()
             image = cv2.imread('/ws/src/images/traffic_light_green.png')
             self.green = cv2.resize(image, (640, 480), interpolation=cv2.INTER_AREA).tobytes()
             self.blank = bytes(len(self.green))
@@ -220,6 +227,9 @@ class Model(Node):
         if any(self.fault(k) for k in ('stale_odom', 'wheels_stale_odom', 'floor_stale_odom',
                                        'floor_track_odom')):
             return
+        if self.fault('floor_track_recover_odom') and self.guided_count == 1 and (
+                not self.hold_start or time.monotonic()-self.hold_start < .85):
+            return
         p, t = PoseStamped(), TwistStamped()
         # APClock maps pose stamps by the least delayed /ap/time packet.
         # A zero-latency synthetic pose can then arrive before its mapped
@@ -335,14 +345,15 @@ def check_race_cli(bench, model):
         assert counts['/camera/image_raw/compressed'] >= 150 and counts['/scan'] >= 100
         assert (run/'result.txt').read_text().strip() == 'completed'
         return
-    model.green_at = time.monotonic()+10
+    model.green_at = time.monotonic()+21
     parking = model.scenario == 'floor_track_race_parking'
     args = base+['race', domain]+(['--parking'] if parking else [])
     result = subprocess.run(['script', '-qec', ' '.join(args), '/dev/null'],
                             input='PARK\n' if parking else 'TRACK\n',
-                            stdout=subprocess.PIPE, text=True, timeout=30)
+                            stdout=subprocess.PIPE, text=True, timeout=45)
     print(result.stdout)
     assert result.returncode == 1 and 'footprint' in result.stdout
+    assert 'Наклон камеры' in result.stdout
     assert ('с парковкой и задним ходом' in result.stdout) == parking
     assert model.arm_requests == [True, False] and model.guided_count == 1
     assert model.mode == 4 and not model.armed and model.commands[-1] == 0.
@@ -459,14 +470,14 @@ def check_floor(bench, model):
             'track_status': ('guided_lost', 'unexpected_drive_feedback'),
             'track_camera': ('no_progress', 'sensor_timeout'),
             'track_scan': ('no_progress', 'sensor_timeout'),
-            'track_odom': ('stale_odom', 'stop_unconfirmed', 'guided_lost'),
+            'track_odom': ('stale_odom', 'stop_unconfirmed', 'guided_lost', 'no_progress', 'sensor_timeout'),
             'track_obstacle': ('footprint', 'track_footprint'),
             'track_c1': ('footprint', 'track_footprint'),
             'track_overspeed': ('abnormal_velocity', 'odom_jump'),
             'track_stalled': ('no_progress',),
         }
         recovering = case in ('track_recover', 'track_recover_camera', 'track_recover_scan',
-                              'track_lane', 'track_covered')
+                              'track_recover_odom', 'track_lane', 'track_covered')
         with TemporaryDirectory() as directory:
             params = Path(directory)/'camera.yaml'
             params.write_text('lane_follower:\n  ros__parameters:\n    camera_pitch: 0.20\n')

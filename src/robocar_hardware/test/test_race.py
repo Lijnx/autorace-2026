@@ -90,6 +90,7 @@ def test_ready_requires_preparation_same_boot_domain_and_unused_attempt(tmp_path
 
 @pytest.mark.parametrize('tty,answer', [(False, 'TRACK'), (True, ''), (True, 'START')])
 def test_no_drive_without_explicit_confirmation(monkeypatch, tty, answer):
+    monkeypatch.setattr('robocar_hardware.stand.align', Mock())
     monkeypatch.setattr(race, 'prepared_boot', lambda _: 116)
     monkeypatch.setattr(race.sys, 'stdin', Mock(isatty=lambda: tty))
     monkeypatch.setattr('builtins.input', lambda _: answer)
@@ -101,6 +102,7 @@ def test_no_drive_without_explicit_confirmation(monkeypatch, tty, answer):
 
 
 def test_normal_track_confirmation_cannot_enable_parking(monkeypatch):
+    monkeypatch.setattr('robocar_hardware.stand.align', Mock())
     monkeypatch.setattr(race, 'prepared_boot', lambda _: 116)
     monkeypatch.setattr(race.sys, 'stdin', Mock(isatty=lambda: True))
     monkeypatch.setattr('builtins.input', lambda _: 'TRACK')

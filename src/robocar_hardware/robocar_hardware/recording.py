@@ -14,7 +14,7 @@ import time
 
 
 @contextmanager
-def recording(domain, boot, mode, root=Path('/runs')):
+def recording(domain, boot, mode, root=Path('/runs'), *, lane=Path('/lane.yaml')):
     # Missing storage must not disable the race or interrupt an active drive.
     path = process = None
     result = 'completed'
@@ -25,9 +25,9 @@ def recording(domain, boot, mode, root=Path('/runs')):
         path = Path(tempfile.mkdtemp(dir=root, prefix=f'{stamp}-{mode}-{boot}-'))
         info = dict(domain=domain, boot=boot, mode=mode, image=os.getenv('ROBOCAR_IMAGE_ID'))
         (path/'run.json').write_text(json.dumps(info))
-        for config in ('lane.yaml', 'camera.yaml'):
-            if Path('/', config).is_file():
-                shutil.copyfile(Path('/', config), path/config)
+        for config in (lane, Path('/camera.yaml')):
+            if config.is_file():
+                shutil.copyfile(config, path/config.name)
         process = subprocess.Popen(
             [sys.executable, '-Bu', '-m', __name__, str(path), mode],
             stdin=subprocess.PIPE, start_new_session=True)

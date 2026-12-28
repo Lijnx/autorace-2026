@@ -5,6 +5,7 @@ from contextlib import redirect_stdout
 import math
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import time
 
 import rclpy
@@ -197,23 +198,30 @@ def diagnose(domain, seconds=15.):
 
 
 def race(domain, *, parking=False):
+    from .stand import align
     boot = prepared_boot(domain)
+    if not sys.stdin.isatty():
+        raise RuntimeError('Отменено')
     scenario = 'с парковкой и задним ходом' if parking else 'без парковки'
     confirm = 'PARK' if parking else 'TRACK'
     print(f'Круг {scenario}, домен {domain}, Pixhawk №{boot}. До 0,30 м/с. '
           'Arm по зелёному. После пауз движение возобновляется автоматически.')
-    if not sys.stdin.isatty() or input(
-            'Трасса свободна, USB снят, Safety горит постоянно, оператор у выключателя. '
-            f'Для разрешения этого проезда введите {confirm}: ') != confirm:
-        raise RuntimeError('Отменено')
-    with recording(domain, boot, 'parking' if parking else 'race'):
-        from .track import perception
-        bench = Bench(camera=True)
-        try:
-            with perception(bench, parking=parking) as track:
-                bench.wrc_test('test-track', boot, track=track, prepared=True)
-        finally:
-            bench.destroy_node()
+    print('Оставьте Safety мигающей до подсказки. Установите робота на старт.', flush=True)
+    with TemporaryDirectory(dir='/dev/shm') as tmp:
+        lane = Path(tmp)/'lane.yaml'
+        align(lane)
+        if input('Трасса свободна, USB снят, разблокируйте Safety, оператор у выключателя. '
+                 f'Для разрешения этого проезда введите {confirm}: ') != confirm:
+            raise RuntimeError('Отменено')
+        with recording(domain, boot, 'parking' if parking else 'race', lane=lane):
+            from .track import perception
+            bench = Bench(camera=True)
+            try:
+                with perception(bench, lane, parking=parking) as track:
+                    track.aligned = True
+                    bench.wrc_test('test-track', boot, track=track, prepared=True)
+            finally:
+                bench.destroy_node()
 
 
 def main():

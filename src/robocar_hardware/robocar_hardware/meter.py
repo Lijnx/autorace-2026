@@ -36,6 +36,7 @@ class RestCheck:
             raise ValueError('Недопустимые ограничения проверки покоя')
         if resume_lap:
             self.duration = .25
+        self.resume_lap = resume_lap
         self.first = self.last = None
         self.origin = None
         self.waiting_light = False
@@ -44,8 +45,14 @@ class RestCheck:
     def update(self, row):
         if not stationary(row):
             raise RuntimeError('not_stationary')
-        if self.last is not None and not 0 < row.stamp_ns - self.last.stamp_ns <= 250_000_000:
-            raise RuntimeError('odom_time_gap')
+        if self.last is not None:
+            gap = row.stamp_ns - self.last.stamp_ns
+            if self.resume_lap and gap > 350_000_000:
+                # Require a new stationary interval after an odometry dropout.
+                self.first = self.origin = None
+                self.count = 0
+            elif not 0 < gap <= (350_000_000 if self.resume_lap else 250_000_000):
+                raise RuntimeError('odom_time_gap')
         if self.first is None:
             self.first = row
         if self.origin is None or self.waiting_light:
@@ -53,6 +60,10 @@ class RestCheck:
         elif (not math.hypot(row.x_m-self.origin.x_m, row.y_m-self.origin.y_m) <= self.drift
               or not abs(wrap(row.yaw_rad-self.origin.yaw_rad)) <= self.yaw):
             raise RuntimeError('stationary_odom_drift')
+        if self.resume_lap:
+            # In Hold use incremental motion, not the integrated gyro bias
+            # since the stop. Velocity and AP status are monitored continuously.
+            self.origin = row
         self.last = row
         self.count += 1
 

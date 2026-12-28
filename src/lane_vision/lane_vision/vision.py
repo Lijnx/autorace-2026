@@ -75,14 +75,43 @@ class LaneDetector:
                 accepted[i] = 255
         return accepted[labels]
 
+    def _single_white(self, labels, stats, white):
+        """Ignore left-hand fixings only with a continuous right edge in view."""
+        # Side, width and reach from autorace-team 97c1b6d follow_visible_tape.
+        # Keep the actual curve for our arc search instead of fitting a line.
+        u, v = self.origin
+        scale = self.SCALE
+        rows = np.arange(len(white))
+        ahead = (v - rows) / scale
+        left_only = stats[:, 0] + stats[:, 2] <= u - .10 * scale
+        left_only[0] = False
+        if not left_only.any():
+            return white
+        for i in range(1, len(stats)):
+            if left_only[i]:
+                continue
+            part = labels == i
+            width = part.sum(axis=1)
+            right = (part.argmax(axis=1) - u) / scale
+            valid = ((ahead >= .19) & (ahead <= .66) & (right > .10) & (right < .50)
+                     & (width >= 2) & (width < .09 * scale))
+            edges = np.flatnonzero(np.diff(valid, prepend=False, append=False))
+            for start, end in edges.reshape(-1, 2):
+                if (end - start >= .115 * scale
+                        and ahead[end-1] - .04 <= self.p['lookahead_m'] <= ahead[start] + .04):
+                    return np.where(left_only[labels], 0, white)
+        return white
+
     def _paired_white(self, yellow, white):
         """Resolve competing white marks using the width between inner edges."""
         bounds = self.p.get('paired_lane_width_m')
-        if not bounds or not yellow.any() or not white.any():
+        if not bounds or not white.any():
             return white
-        count, labels = cv2.connectedComponents(white)
+        count, labels, stats, _ = cv2.connectedComponentsWithStats(white)
         if count <= 2:  # background and a single white tape
             return white
+        if not yellow.any():
+            return self._single_white(labels, stats, white)
         # Width criterion from Eugen2255/autorace-team 97c1b6d, track_paired_tapes.
         # Work in our ground projection. Keep the whole supported component,
         # including the near part where the inner bend leaves the camera view.

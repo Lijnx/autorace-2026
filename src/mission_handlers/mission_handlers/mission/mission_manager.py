@@ -13,6 +13,7 @@ from ..barrier.barrier_handler import barrier_state
 from ..finish.finish_handler import finish_distance
 from ..traffic_light.traffic_light_handler import light_state
 from ..stop_line.stop_line_handler import line_distance
+from .recovery import LaneHistory, jumped
 
 
 RECOVERABLE = {'invalid_scan', 'stale_scan', 'stale_camera', 'stale_detector', 'stale_odom',
@@ -24,6 +25,9 @@ class MissionManager:
     def __init__(self, p, *, supervised_start=False):
         self.p = p
         self.supervised_start = supervised_start
+        self.raw_pose = None
+        self.history = LaneHistory()
+        self.jumps = 0
         self.phase = 'wait_green'
         self.fault = self.start = self.last_tick = None
         self.pose = self.odom_stamp = self.points = None
@@ -104,6 +108,7 @@ class MissionManager:
                 and self.detector_stamp-self.green_since >= self.p['green_min_s']-1e-8)
 
     def change(self, phase):
+        self.history.clear()
         self.phase = phase
         self.entered = self.travel
         self.stationary = None
@@ -113,6 +118,8 @@ class MissionManager:
         if self.fault:
             return 0., 0., self.fault
         if reason in RECOVERABLE and self.phase != 'done':
+            if reason != 'lost_lane':
+                self.history.clear()
             self.green = self.seen_open = self.pair_count = 0
             self.zone.clear()
             self.recovery_scans = 3
@@ -139,18 +146,28 @@ class MissionManager:
             dt = stamp-self.odom_stamp
             if dt <= 0.:
                 return
-            dx, dy, yaw = relative(pose, self.pose)
+            delta = relative(pose, self.raw_pose)
+            raw = pose
             if self.start is not None:
                 if dt > self.p['odom_timeout']:
                     self.stationary = None
                     self.stop('stale_odom')
-                span = min(dt, self.p['odom_timeout'])
-                if (math.hypot(dx, dy) > .015+.45*span
-                        or abs(yaw) > .04+1.2*span or abs(velocity) > .45 or abs(spin) > 1.2):
+                if abs(velocity) > .45 or abs(spin) > 1.2:
                     self.stop('odom_jump')
-                self.travel += math.hypot(dx, dy)
+                if jumped(delta, raw, dt):
+                    # Preserve the last fused pose and take the next delta
+                    # relative to the restarted source. Wait for fresh samples.
+                    self.jumps += 1
+                    self.stationary = None
+                    self.stop('stale_odom')
+                    delta = (0., 0., 0.)
+                pose = absolute(delta, self.pose)
+                self.travel += math.hypot(*delta[:2])
                 if self.travel > self.p['max_travel_m']:
                     self.stop('distance_limit')
+            self.raw_pose = raw
+        else:
+            self.raw_pose = pose
         self.odom_stamp, self.pose, self.velocity, self.spin = stamp, pose, velocity, spin
         if self.parking and self.p.get('parking_imu') and (
                 self.phase == 'to_parking' or self.phase.startswith('park_')):
@@ -160,11 +177,13 @@ class MissionManager:
         if self.phase == 'wait_green' and self.supervised_start:
             # Bench owns the continuous rest check until it grants release.
             return
-        if abs(velocity) > .005 or abs(spin) > .025:
+        moving = (abs(velocity) >= .02 or abs(spin) >= .04) if self.supervised_start else (
+            abs(velocity) > .005 or abs(spin) > .025)
+        if moving:
             self.stationary = None
         elif self.stationary is None:
             self.stationary = stamp
-        if self.phase in HOLDS:
+        if self.phase in HOLDS and not self.supervised_start:
             if self.hold_pose is None and self.held(.25):
                 self.hold_pose = pose
             if self.hold_pose is not None:
@@ -224,6 +243,9 @@ class MissionManager:
             self.green = 0
         self.image_stamp = stamp
         self.camera_fault = None
+        if (self.phase == 'track' and self.p.get('lane_recovery_s') and lane.error is not None
+                and self.pose is not None and 0 <= stamp-self.odom_stamp <= .15):
+            self.history.observe(stamp, self.pose, lane, detector, self.p)
         if self.phase == 'accelerate' and not self.braking:
             # Brown patch in the metric road projection. Use the same colour,
             # consistency and edge thresholds as the real start_brake profile.
@@ -303,6 +325,16 @@ class MissionManager:
             return self.pause(now, 'stale_imu')
         lane_ready = (error is not None and yaw_rate is not None
                       and math.isfinite(error) and math.isfinite(yaw_rate))
+        if lane_ready:
+            self.history.active = False
+        elif (self.phase == 'track' and p.get('lane_recovery_s') and not self.camera_fault
+              and self.travel < p['roadworks_after_m']
+              and (self.history.active or (self.pause_reason == 'lost_lane'
+                   and self.pause_since is not None and now-self.pause_since >= p['lane_recovery_s']))):
+            error = self.history.target(self.pose, now, p)
+            if error is not None:
+                yaw_rate = float(np.clip(p['kp']*error, -p['max_yaw_rate'], p['max_yaw_rate']))
+                lane_ready = self.history.active = True
         if self.pause_reason:
             if self.pause_since is None:
                 self.pause_since = now
@@ -347,6 +379,8 @@ class MissionManager:
             self.change('brake_hold')
             self.braked_at = now
         if self.phase == 'brake_hold':
+            if not lane_ready and now-self.braked_at > p['no_progress_s']:
+                return self.stop('sensor_timeout')
             self.can_release = (lane_ready and not self.recovery_scans and self.held(1.)
                                 and now-self.braked_at >= p['brake_hold_s'])
             if self.can_release and self.release:
@@ -420,6 +454,8 @@ class MissionManager:
             # increasing cruise speed and slow down on tight bends.
             curvature = yaw_rate/.10
             limit = p['speed']
+            if self.history.active:
+                limit = min(limit, p['lane_recovery_speed'], .10)
             if self.phase == 'accelerate':
                 stopping = math.sqrt(2*p['braking']*(self.brake_target-self.travel))
                 self.braking |= stopping < p['straight_speed']

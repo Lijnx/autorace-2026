@@ -382,6 +382,8 @@ class Bench(Node):
 
     def floor_at_rest(self):
         pending = self.floor_sensors()
+        if pending == 'stale_odom':
+            return pending
         if not stationary(self.row(self.last['/odom'])):
             raise RuntimeError('not_stationary')
         return pending
@@ -399,6 +401,8 @@ class Bench(Node):
                 problem = self.estimator_failure()
                 if problem:
                     raise RuntimeError(problem)
+                if self.pause_mode == (4,):
+                    return error
                 raise RuntimeError('stale_odom: нет свежей /odom. Проверьте robot status. '
                                    'При Discontinuous AP pose повторите подготовку после robot shutdown.')
             if error == 'obstacle':
@@ -508,8 +512,9 @@ class Bench(Node):
         params = self.read_profile(require_wrc=True, floor=floor)
         check_boot(directory, expected_boot, params.get('STAT_BOOTCNT'))
         if floor:
-            self.rest = RestCheck(self.cfg)
-            if prepared:
+            aligned = prepared and track.aligned
+            self.rest = RestCheck(self.cfg, resume_lap=aligned)
+            if prepared and not aligned:
                 # After carrying the rover, check the fresh odom stream and AP
                 # velocities together, before reserving this boot or arming.
                 self.rest.duration = max(self.rest.duration, 5.)

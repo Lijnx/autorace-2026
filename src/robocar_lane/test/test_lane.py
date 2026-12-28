@@ -10,6 +10,7 @@ import yaml
 
 from robocar_lane.control import Steering, front_range, stop_reason
 from robocar_lane.vision import LaneDetector
+from lane_vision.start import placement
 
 
 HERE = Path(__file__).resolve().parent
@@ -31,6 +32,24 @@ def frame(name):
 @pytest.mark.parametrize('name', ['start', 'brake', 'bumps'])
 def test_straight_despite_transverse_markings(detector, name):
     assert abs(detector.detect(frame(name)).error) < .015
+
+
+def test_pitch_from_start_recovers_turn_on_boot_130():
+    # 20261228T054451Z, cropped to the road; second frame at Hold + 1.8 s.
+    k = [240.374, 0., 312.603, 0., 241.520, 233.031, 0., 0., 1.]
+    d = [.003164, -.018277, -.000078, -.000591, .002395]
+    profile = yaml.safe_load((HERE.parent/'config/race_robot.yaml').read_text())
+    params = dict(PARAMS, **profile['lane_follower']['ros__parameters'])
+    params.update(camera_xyz=[.065, -.00567, .09725], camera_pitch=.02182)
+    start, hold = frame('start130'), frame('hold130')
+    place = placement(start, k, d, params)
+    assert place and not place.hint() and abs(place.pitch-.116) < .01
+    assert abs(place.ahead) < .015
+    assert placement(hold, k, d, params) is None
+    assert placement(start[:, ::-1], k, d, params) is None
+    assert LaneDetector(k, d, params).detect(hold).error is None
+    lane = LaneDetector(k, d, dict(params, camera_pitch=place.pitch)).detect(hold)
+    assert not lane.yellow.any() and lane.white.any() and abs(lane.error) < .05
 
 
 def test_start_mat_highlight_does_not_replace_white_tape(monkeypatch):
@@ -63,6 +82,24 @@ def test_first_bend_white_patch_next_to_yellow(monkeypatch):
     assert .04 < result.error < .09
     assert result.yellow.any() and not result.white[:, :100].any()
     assert np.array_equal(result.white[:, 150:], original.white[:, 150:])
+
+
+def test_first_bend_white_fixing_without_yellow(monkeypatch):
+    # Boot 135, 1798446648.936 s. The yellow tape is washed out at the bump.
+    road = frame('turn135_road')
+    monkeypatch.setattr(cv2, 'remap', lambda *args: road)
+    profile = yaml.safe_load((HERE.parent/'config/race_robot.yaml').read_text())
+    params = {**PARAMS, **profile['lane_follower']['ros__parameters']}
+    k = [240., 0, 312, 0, 242., 233, 0, 0, 1]
+    original = LaneDetector(k, [], dict(params, paired_lane_width_m=[])).detect(road)
+    assert original.error is None and not original.yellow.any()
+    assert original.white[:, :90].any()
+    detector = LaneDetector(k, [], params)
+    result = detector.detect(road)
+    assert .07 < result.error < .10 and not result.white[:, :90].any()
+    assert np.array_equal(result.white[:, 100:], original.white[:, 100:])
+    road[:, 100:] = 0  # The fixing by itself must not steer the robot.
+    assert detector.detect(road).error is None
 
 
 def test_steers_back_after_left_displacement(detector):

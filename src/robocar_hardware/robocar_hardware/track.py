@@ -57,6 +57,7 @@ class Track:
         self.pause_request = Event()
         self.pause_reason = 'invalid_scan'
         self.red_confirmed = False
+        self.aligned = False
         self.wait_reason = None
         self.scan_config = {}
         self.parking_skipped = False
@@ -181,8 +182,12 @@ class Track:
             if (not bench.forwarded or feedback is None or feedback.twist.linear.x != 0
                     or feedback.twist.angular.z != 0):
                 raise RuntimeError('missing_stop_feedback')
-            if not bench.wait(.6, lambda: stationary(bench.row(bench.last['/odom']))
-                              and 0 <= age(bench.now(), bench.last['/odom']) <= .35):
+            # With missing odometry we already have zero feedback and Hold.
+            # wait_sensors monitors Hold and requires fresh stationary odometry
+            # before resume. Never infer rest from the last stale velocity.
+            if result != 'sensor_pause' and not bench.wait(
+                    .6, lambda: stationary(bench.row(bench.last['/odom']))
+                    and 0 <= age(bench.now(), bench.last['/odom']) <= .35):
                 raise RuntimeError('stop_unconfirmed')
             previous = result
             if expected == 'park_hold' and result == 'gate_wait' and self.parking_skipped:
@@ -203,7 +208,12 @@ class Track:
             bench.check_graph(publisher)
             bench.floor_graph()
             self.check_progress()
-            if ready() and self.clear(bench):
+            problem = bench.estimator_failure()
+            if problem:
+                raise RuntimeError(problem)
+            if (ready() and self.clear(bench) and
+                    0 <= age(bench.now(), bench.last['/odom']) <= .35 and
+                    stationary(bench.row(bench.last['/odom']))):
                 bench.floor_at_rest()
                 return
             rclpy.spin_once(bench, timeout_sec=.04)

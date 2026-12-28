@@ -154,6 +154,9 @@ def test_boot_127_stationary_ekf_during_arm(race):
     assert cmd(race, t+.02)[2] == 'accelerate'
     race.change('brake_hold')
     race.odom(t+.1, (0., 0., 0.), .0050807, -.001)
+    # Same threshold as the hardware supervisor, also after braking.
+    assert race.stationary == t+.1 and not race.held(1.)
+    race.odom(t+.2, (0., 0., 0.), .02, -.001)
     assert race.stationary is None
 
 
@@ -371,3 +374,46 @@ def test_no_release_from_planned_stop_without_target(race):
     assert race.command(2., None, None, math.inf) == (0., 0., 'brake_hold')
     assert not race.can_release
     assert cmd(race, 2.01)[2] == 'track'
+
+
+def test_restart_of_odometry_preserves_position_and_course(race):
+    race.odom(1.35, (1., 2., math.pi/2), 0., 0.)
+    race.start = 1.35
+    race.change('track')
+    race.odom(1.45, (0., 0., 0.), 0., 0.)
+    assert race.jumps == 1 and race.travel == 0.
+    assert race.pause_reason == 'stale_odom' and not race.fault
+    race.odom(1.55, (.01, 0., .02), .1, .2)
+    assert race.pose == pytest.approx((1., 2.01, math.pi/2+.02))
+    assert race.travel == pytest.approx(.01)
+
+
+def test_recovery_tracks_only_a_measured_centerline(race):
+    race.start = 1.
+    race.change('track')
+    race.p.update(lane_recovery_s=1.5, lane_recovery_speed=.1)
+    det = SimpleNamespace(SCALE=200, origin=(136, 176))
+    lane = SimpleNamespace(yellow=np.zeros((152, 273)), white=np.zeros((152, 273)), error=.03)
+    lane.yellow[:130, 65] = lane.white[:130, 195] = 255
+    for t in (1.25, 1.28, 1.31):
+        race.image(t, lane, det)
+    race.detections(1.31, set())
+    assert race.command(1.31, None, None, math.inf) == (0., 0., 'sensor_pause')
+    scan = SimpleNamespace(ranges=np.full(720, 2.), angle_min=-math.pi,
+                           angle_increment=math.pi/360, range_min=.05, range_max=16.)
+    for i in range(1, 17):
+        t = 1.31+i/10
+        race.odom(t, (0., 0., 0.), 0., 0.)
+        race.scan(t, scan)
+        race.image_stamp = t
+        race.detections(t, set())
+        v, w, state = race.command(t, None, None, math.inf)
+        if i < 15:
+            assert v == w == 0 and state == 'sensor_pause'
+    assert v == .1 and 0 < w <= .3 and state == 'track'
+    assert race.history.target((.6, 0., 0.), t, race.p) is None
+    assert race.history.target(race.pose, t+4., race.p) is None
+    race.camera_fault = 'camera_covered'
+    assert race.command(t+.02, None, None, math.inf) == (0., 0., 'sensor_pause')
+    race.stop('invalid_scan')
+    assert not race.history.frames

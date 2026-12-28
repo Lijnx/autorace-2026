@@ -94,6 +94,7 @@ class LaneFollower(Node):
         self.target_stamp = None
         self.target_phase = None
         self.target_visible = False
+        self.following_history = False
         self.blocked = False
         self.yaw_rate = None
 
@@ -229,8 +230,11 @@ class LaneFollower(Node):
             closest, angle = min(self.headings, key=lambda row: abs(row[0]-stamp))
             if abs(closest-stamp) <= .075:
                 heading = angle
+        jumps = self.race.jumps
         self.race.odom(stamp, (pos.x, pos.y, yaw), msg.twist.twist.linear.x,
                        msg.twist.twist.angular.z, heading)
+        if self.race.jumps != jumps:
+            self.get_logger().warning('Скачок /odom: сохраняю позу, жду свежие данные.')
 
     def publish(self, speed, yaw_rate):
         if self.cmd_pub is None:
@@ -263,6 +267,11 @@ class LaneFollower(Node):
             if self.error is not None and self.yaw_rate is None:
                 self.yaw_rate = self.steering.update(self.error, self.target_stamp)
             v, w, state = self.race.command(now, self.error, self.yaw_rate, self.distance)
+            by_history = self.race.history.active and v > 0
+            if self.following_history != by_history:
+                self.following_history = by_history
+                self.get_logger().info('Еду по ранее измеренному центру полосы.' if by_history
+                                       else 'Завершено движение по истории полосы.')
             if self.supervisor:
                 self.supervisor.wait_reason = self.race.wait_reason
                 if self.race.parking and self.race.phase == 'park_align':

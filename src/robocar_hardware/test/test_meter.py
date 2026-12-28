@@ -52,6 +52,29 @@ def test_boot_129_waiting_for_light():
         check.update(step(162, yaw_rad=.022))
 
 
+def test_boot_130_hold_and_reconnect():
+    check = RestCheck(CFG, resume_lap=True)
+    for i in range(149):
+        check.update(step(i, yaw_rad=.010002*i/148, x_m=.00188*i/148))
+    assert check.ready()
+    check.update(step(156, yaw_rad=.011))
+    assert not check.ready()
+    for i in range(157, 160):
+        check.update(step(i, yaw_rad=.011))
+    assert check.ready()
+    with pytest.raises(RuntimeError, match='stationary_odom_drift'):
+        check.update(step(160, yaw_rad=.011, x_m=.01))
+
+
+def test_stand_requires_ten_seconds_of_stillness():
+    from robocar_hardware.stand import stable
+    rows = [step(i, yaw_rad=.000064*i) for i in range(101)]
+    assert stable(rows, 10.)
+    assert not stable(rows[1:], 10.)
+    rows[36] = step(36, vx_m_s=.04)
+    assert not stable(rows, 10.)
+
+
 @pytest.mark.parametrize('action,sign', [('test-left', 1), ('test-right', -1)])
 def test_pivot_and_coast_across_pi(action, sign):
     run, = legs(CFG, action)
