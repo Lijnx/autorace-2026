@@ -13,7 +13,7 @@ from ..barrier.barrier_handler import barrier_state
 from ..finish.finish_handler import finish_distance
 from ..traffic_light.traffic_light_handler import light_state
 from ..stop_line.stop_line_handler import line_distance
-from .recovery import LaneHistory, jumped
+from .recovery import EdgeHistory, LaneHistory, jumped
 
 
 RECOVERABLE = {'invalid_scan', 'stale_scan', 'stale_camera', 'stale_detector', 'stale_odom',
@@ -27,6 +27,7 @@ class MissionManager:
         self.supervised_start = supervised_start
         self.raw_pose = None
         self.history = LaneHistory()
+        self.edges = EdgeHistory()
         self.jumps = 0
         self.phase = 'wait_green'
         self.fault = self.start = self.last_tick = None
@@ -109,6 +110,7 @@ class MissionManager:
 
     def change(self, phase):
         self.history.clear()
+        self.edges.clear()
         self.phase = phase
         self.entered = self.travel
         self.stationary = None
@@ -120,6 +122,7 @@ class MissionManager:
         if reason in RECOVERABLE and self.phase != 'done':
             if reason != 'lost_lane':
                 self.history.clear()
+                self.edges.clear()
             self.green = self.seen_open = self.pair_count = 0
             self.zone.clear()
             self.recovery_scans = 3
@@ -243,8 +246,11 @@ class MissionManager:
             self.green = 0
         self.image_stamp = stamp
         self.camera_fault = None
+        if (self.phase in ('to_parking', 'to_gate') and self.p.get('edge_memory_m')
+                and self.odom_stamp is not None and abs(stamp-self.odom_stamp) <= .15):
+            self.edges.observe(self.travel, self.pose, lane, detector, self.p)
         if (self.phase == 'track' and self.p.get('lane_recovery_s') and lane.error is not None
-                and self.pose is not None and 0 <= stamp-self.odom_stamp <= .15):
+                and self.odom_stamp is not None and 0 <= stamp-self.odom_stamp <= .15):
             self.history.observe(stamp, self.pose, lane, detector, self.p)
         if self.phase == 'accelerate' and not self.braking:
             # Brown patch in the metric road projection. Use the same colour,

@@ -8,6 +8,11 @@ lane_follower:
     stand_timeout_s: 420.0
     lane_recovery_s: 1.5
     lane_recovery_speed: 0.10
+    # Match inner tape edges in odometry coordinates after the slalom.
+    edge_memory_m: 0.32
+    edge_spacing_m: 0.015
+    edge_baseline_m: 0.055
+    edge_tolerance_m: 0.05
     start_white_min: 180
     # Resolve competing white marks near speed bumps in the ground projection.
     paired_lane_width_m: [0.38, 1.04]

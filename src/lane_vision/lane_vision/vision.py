@@ -140,6 +140,12 @@ class LaneDetector:
         if not start and not finish:
             white = self._paired_white(yellow, white)
         result = Observation(yellow, white, road, None, None)
+        return self.select_target(result)
+
+    def select_target(self, result):
+        """Recompute the target after filtering the ground-plane masks."""
+        yellow, white = result.yellow, result.white
+        result.error = result.target = None
         if not (yellow.any() or white.any()):
             return result
 

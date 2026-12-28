@@ -417,3 +417,37 @@ def test_recovery_tracks_only_a_measured_centerline(race):
     assert race.command(t+.02, None, None, math.inf) == (0., 0., 'sensor_pause')
     race.stop('invalid_scan')
     assert not race.history.frames
+
+
+def test_post_slalom_edges_follow_odometry_and_reject_glare(race):
+    profile = Path(__file__).resolve().parents[2]/'robocar_lane/config/race_robot.yaml'
+    race.p.update(yaml.safe_load(profile.read_text())['lane_follower']['ros__parameters'])
+    race.change('to_gate')
+    det = SimpleNamespace(SCALE=200, origin=(136, 176))
+    det.select_target = lambda lane: setattr(lane, 'error', 0. if lane.white.any() else None)
+
+    def observe(i, glare=False, tape=True):
+        t = 1.25+i*.1
+        race.travel = .02*i
+        race.odom(t, (0., .02*i, math.pi/2), .1, 0.)
+        lane = SimpleNamespace(error=.25 if glare else 0.,
+                               yellow=np.zeros((152, 273), np.uint8),
+                               white=np.zeros((152, 273), np.uint8))
+        if tape:
+            lane.white[:125, 200:206] = 255
+        if glare:
+            lane.white[:100, 125:133] = 255
+        race.image(t, lane, det)
+        return lane
+
+    for i in range(5):
+        observe(i)
+    lane = observe(5, glare=True)
+    assert lane.error == 0. and not lane.white[:, :140].any()
+    assert observe(6, glare=True, tape=False).error is None
+    assert race.edges.samples['white']
+    race.stop('stale_odom')
+    assert not race.edges.samples['white']
+    observe(7)
+    race.change('gate_wait')
+    assert not race.edges.samples['white']
