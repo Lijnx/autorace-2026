@@ -81,7 +81,9 @@ def verify(bench, expected, directory=ATTEMPTS, calibration=Path('/lane.yaml')):
             for attempt in range(3):
                 bench.wait(2.)
                 bench.floor_graph()
-                pending = bench.floor_at_rest()
+                # Passive sensor check only. Both five-second measurements
+                # already passed; the race measures rest again after carrying.
+                pending = bench.floor_sensors()
                 _, state, _, v, w = track.decision(bench)
                 if v or w or (state != 'wait_green' and state not in WAITING):
                     raise RuntimeError(f'Проверка восприятия: {state}')

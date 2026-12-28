@@ -70,6 +70,19 @@ def test_four_pixel_red_core_on_boot_121():
         assert detector.detect(cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)) is None
 
 
+def test_red_led_boot_129():
+    # 4x2 warm component, with two dimmer pixels on the edges.
+    hsv = np.zeros((480, 640, 3), np.uint8)
+    led = hsv[207:209, 100:104]
+    led[:] = [[(179, 150, 168), (9, 60, 254), (6, 75, 249), (179, 176, 159)],
+              [(178, 167, 151), (1, 88, 248), (0, 77, 255), (0, 128, 197)]]
+    detector = OpenCVBackend().traffic_light_detector
+    assert detector.detect(cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR))['class_id'] == 0
+    for color in [(70, 180, 255), (2, 40, 255), (2, 180, 232)]:
+        led[:] = color
+        assert detector.detect(cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)) is None
+
+
 @pytest.mark.parametrize('rim', [224, 226])
 def test_green_led_with_clipped_core_boot_126(rim):
     # 5x4 lamp crop from race 126, +0.644 s relative to boot-126.once.

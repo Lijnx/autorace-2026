@@ -362,6 +362,12 @@ class Bench(Node):
         self.wrc_test('test-wheels', expected_boot, directory, steady=steady, watchdog=watchdog)
 
     def floor_at_rest(self):
+        pending = self.floor_sensors()
+        if not stationary(self.row(self.last['/odom'])):
+            raise RuntimeError('not_stationary')
+        return pending
+
+    def floor_sensors(self):
         if self.rest_error:
             raise RuntimeError(self.rest_error)
         if '/ap/cmd_vel' in self.last:
@@ -378,8 +384,6 @@ class Bench(Node):
         if (twist is None or self.clock_ap.problem(ns(twist.header.stamp), self.now(),
                                                     time.monotonic(), max_age=.35)):
             raise RuntimeError('stale_ap_twist')
-        if not stationary(self.row(self.last['/odom'])):
-            raise RuntimeError('not_stationary')
         return error or camera
 
     def resume(self, publisher, select_mode, *, ready=None, timeout=None):
@@ -501,7 +505,11 @@ class Bench(Node):
         mode = self.create_client(ModeSwitch, '/ap/mode_switch')
         prearm = self.create_client(Trigger, '/ap/prearm_check')
         if track is not None:
+            # Like autorace-team lap_node, follow the current pose while waiting
+            # in Hold. Freeze the latest pose again for the Arm transition.
+            self.rest.waiting_light = True
             track.wait_green(self, lambda: before_arm(4))
+            self.rest.waiting_light = False
             self.wait_perception = False
             if prepared:
                 # The light can stay red for minutes. Re-read the counter before

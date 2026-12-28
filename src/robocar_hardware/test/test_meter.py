@@ -34,6 +34,24 @@ def test_rest_window_and_heading_wrap():
         check.update(step(31, vx_m_s=.025))
 
 
+def test_boot_129_waiting_for_light():
+    check = RestCheck(CFG)
+    check.duration = 5.
+    for i in range(51):
+        check.update(step(i, yaw_rad=.000064*i))
+    assert check.ready()
+    check.waiting_light = True
+    for i in range(51, 161):
+        check.update(step(i, yaw_rad=.000064*i, wz_rad_s=-.001))
+    assert check.ready()
+    with pytest.raises(RuntimeError, match='not_stationary'):
+        check.update(step(161, vx_m_s=.025))
+    check.waiting_light = False
+    check.update(step(161, yaw_rad=.0103))
+    with pytest.raises(RuntimeError, match='stationary_odom_drift'):
+        check.update(step(162, yaw_rad=.022))
+
+
 @pytest.mark.parametrize('action,sign', [('test-left', 1), ('test-right', -1)])
 def test_pivot_and_coast_across_pi(action, sign):
     run, = legs(CFG, action)

@@ -37,6 +37,8 @@ class RestCheck:
         if resume_lap:
             self.duration = .25
         self.first = self.last = None
+        self.origin = None
+        self.waiting_light = False
         self.count = 0
 
     def update(self, row):
@@ -46,9 +48,10 @@ class RestCheck:
             raise RuntimeError('odom_time_gap')
         if self.first is None:
             self.first = row
-        origin = self.first
-        if (not math.hypot(row.x_m-origin.x_m, row.y_m-origin.y_m) <= self.drift
-                or not abs(wrap(row.yaw_rad-origin.yaw_rad)) <= self.yaw):
+        if self.origin is None or self.waiting_light:
+            self.origin = row
+        elif (not math.hypot(row.x_m-self.origin.x_m, row.y_m-self.origin.y_m) <= self.drift
+              or not abs(wrap(row.yaw_rad-self.origin.yaw_rad)) <= self.yaw):
             raise RuntimeError('stationary_odom_drift')
         self.last = row
         self.count += 1

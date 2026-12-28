@@ -25,15 +25,28 @@ class TrafficLightDetector:
         matches = []
         for x, y, w, h, area in cv2.connectedComponentsWithStats(mask)[2][1:]:
             small = area < 5*scale**2
-            if (not 4*scale**2 <= area <= 400*scale**2 or not .48 < w/h < 2
+            if (not 4*scale**2 <= area <= 400*scale**2
                     or not .17*height < y < .47*height or abs(x-width/2) < .09*width):
                 continue
+            elongated = not .48 < w/h < 2
+            if elongated:
+                # Boot 129: a 4x2 red LED. Adapt the compact spot and coloured
+                # rim test from autorace-team 97c1b6d, start_brake.lamp_color.
+                if (not .3 <= w/h <= 3.2 or min(w, h) < 2 or area > 110*scale**2
+                        or value[y:y+h, x:x+w].max() < 240):
+                    continue
+                rim = np.s_[y-2:y+h+2, max(0, x-2):x+w+2]
+                hues = hue[rim][(sat[rim] >= 85) & (value[rim] >= 100)]
+                if np.count_nonzero((hues <= 12) | (hues >= 165)) < max(4, .6*len(hues)):
+                    continue
             r = max(round(6*scale), w)
             patch = value[max(0, y-r):y+h+r, max(0, x-r):x+w+r]
             pixels = mask[y:y+h, x:x+w] > 0
             brightness = value[y:y+h, x:x+w]
             colors = hue[y:y+h, x:x+w][pixels]
             color = np.median(np.where(colors >= 164, 0, colors))
+            if elongated and color >= 8:
+                continue
             if brightness[pixels].max() < 230:
                 # Boot 126: the green rim surrounds a clipped, nearly white
                 # LED core. Measure the core only inside the ring (as in
