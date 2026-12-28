@@ -334,7 +334,7 @@ def perception(bench: Bench, params=Path('/lane.yaml'), *, parking=False):
         track.scan_config['filter_c1_outliers'] = True
         lane.race.p['filter_c1_outliers'] = True
         print('C1: дальности 0 < r < 50 мм учитываются как пропуски.', flush=True)
-    detector = DetectorNode()
+    detector = DetectorNode(physical_start=True)
     if detector.get_parameter('use_sim_time').value:
         raise RuntimeError('Требуются часы робота')
     def emergency(msg):

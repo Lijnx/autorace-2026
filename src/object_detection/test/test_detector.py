@@ -11,7 +11,7 @@ from object_detection.backends.hybrid_backend import HybridBackend
 from object_detection.backends.opencv_backend import OpenCVBackend
 from object_detection.backends.rknn_backend import RKNNBackend
 from object_detection.backends.base_backend import EXPECTED_CLASSES
-from object_detection.detector_node import to_detection
+from object_detection.detector_node import backend, to_detection
 
 
 IMAGES = Path(__file__).resolve().parents[2] / 'images'
@@ -81,6 +81,35 @@ def test_red_led_boot_129():
     for color in [(70, 180, 255), (2, 40, 255), (2, 180, 232)]:
         led[:] = color
         assert detector.detect(cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)) is None
+
+
+@pytest.mark.parametrize('x,y', [(134, 227), (510, 239), (317, 214), (64, 250)])
+def test_physical_start_130_moved_housing(x, y):
+    # Green LED from boot 130. Its clipped core separates the coloured pixels.
+    green = np.array([
+        [(75, 251, 124), (78, 194, 160), (78, 205, 199), (77, 250, 158), (74, 255, 125)],
+        [(80, 120, 213), (88, 75, 255), (86, 67, 255), (80, 85, 228), (77, 214, 154)],
+        [(82, 107, 246), (90, 70, 255), (92, 26, 255), (85, 33, 255), (78, 182, 171)],
+        [(79, 163, 189), (82, 105, 255), (81, 54, 255), (77, 82, 234), (76, 212, 147)],
+        [(75, 230, 131), (77, 208, 151), (75, 214, 163), (75, 246, 139), (72, 244, 111)],
+    ], dtype=np.uint8)
+    detector = backend('opencv', None, 'auto', physical_start=True).traffic_light_detector
+    hsv = np.zeros((480, 640, 3), np.uint8)
+
+    def detect():
+        return detector.detect(cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR))
+
+    red = hsv[y-12:y-10, x+1:x+3]
+    red[:] = (2, 170, 255)
+    assert detect()['class_id'] == detect()['class_id'] == 0
+    hsv[150:155, 410:415] = green
+    assert detect()['class_id'] == 0
+    red[:] = 0
+    assert detect() is None  # unrelated green, even when the red is off
+    hsv[y:y+5, x:x+5] = green
+    assert detect()['class_id'] == 2
+    red[:] = (2, 170, 255)
+    assert detect()['class_id'] == 0  # conflicting signals in one housing
 
 
 @pytest.mark.parametrize('rim', [224, 226])

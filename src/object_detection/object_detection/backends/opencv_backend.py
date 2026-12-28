@@ -3,15 +3,15 @@
 from time import perf_counter
 
 from object_detection.vision.barrier_detector import BarrierDetector
-from object_detection.vision.traffic_light_detector import TrafficLightDetector
+from object_detection.vision.traffic_light_detector import StartLightDetector, TrafficLightDetector
 
 
 class OpenCVBackend:
     """Combine barrier and traffic light detectors."""
 
-    def __init__(self, **kwargs):
+    def __init__(self, *, physical_start=False, **kwargs):
         self.barrier_detector = BarrierDetector()
-        self.traffic_light_detector = TrafficLightDetector()
+        self.traffic_light_detector = StartLightDetector() if physical_start else TrafficLightDetector()
 
     def predict(self, image):
         """

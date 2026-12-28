@@ -13,10 +13,10 @@ from vision_msgs.msg import Detection2D, Detection2DArray, ObjectHypothesisWithP
 from .backends.base_backend import EXPECTED_CLASSES
 
 
-def backend(name, yolo, device, **kwargs):
+def backend(name, yolo, device, *, physical_start=False, **kwargs):
     if name == 'opencv':
         from .backends.opencv_backend import OpenCVBackend
-        return OpenCVBackend()
+        return OpenCVBackend(physical_start=physical_start)
     kind = yolo if name == 'hybrid' else name
     if kind == 'pytorch':
         from .backends.pytorch_backend import PyTorchBackend
@@ -51,7 +51,7 @@ def to_detection(item, frame):
 
 
 class DetectorNode(Node):
-    def __init__(self):
+    def __init__(self, *, physical_start=False):
         super().__init__('detector_node')
 
         def param(key, default):
@@ -59,6 +59,7 @@ class DetectorNode(Node):
 
         name = param('backend', 'opencv')
         self.backend = backend(name, param('yolo_backend', 'pytorch'), param('device', 'auto'),
+                               physical_start=physical_start,
                                model_path=param('model_path', 'models/best.pt'),
                                confidence=param('confidence', .25), image_size=param('image_size', 640),
                                validate_classes=param('validate_classes', True))
