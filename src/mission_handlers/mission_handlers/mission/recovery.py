@@ -3,6 +3,7 @@ lane_axis, lane_map and lap_node). Only use centres measured on this leg.
 """
 from collections import deque
 import math
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -30,12 +31,23 @@ class EdgeHistory:
 
     def __init__(self):
         self.samples = {color: deque(maxlen=32) for color in ('yellow', 'white')}
+        self.trace = deque(maxlen=64)
+        self.missing = False
+        self.detector = None
 
     def clear(self):
         for samples in self.samples.values():
             samples.clear()
+        self.trace.clear()
+        self.missing = False
+        self.detector = None
 
-    def observe(self, travel, pose, lane, detector, p):
+    def observe(self, stamp, travel, pose, lane, detector, p):
+        if self.detector is not detector:
+            self.clear()
+            self.detector = detector
+        if not self.trace or travel-self.trace[-1][0] >= p['edge_spacing_m']:
+            self.trace.append((travel, pose[:2]))
         u, v = detector.origin
         scale = detector.SCALE
         rot = rotation(pose[2])
@@ -48,7 +60,7 @@ class EdgeHistory:
             if not mask.any():
                 continue
             count, labels = cv2.connectedComponents(mask)
-            previous = [points for s, points in samples if travel-s >= p['edge_baseline_m']]
+            previous = [points for s, _, points in samples if travel-s >= p['edge_baseline_m']]
             distances = None
             if previous:
                 # Project the saved tape into this view. One distance transform
@@ -89,9 +101,47 @@ class EdgeHistory:
                 pending.append((samples, points))
         if changed:
             detector.select_target(lane)
+        self.missing = not (lane.white.any() or lane.yellow.any())
         if lane.error is not None:
             for samples, points in pending:
-                samples.append((travel, points))
+                samples.append((travel, stamp, points))
+
+    def target(self, pose, travel, now, p):
+        """Require three independent views of the same stretch, without extrapolation."""
+        if not self.missing or self.detector is None:
+            return
+        detector = self.detector
+        rot = rotation(pose[2])
+        errors = []
+        for color, samples in self.samples.items():
+            if len(samples) < 3 or travel-samples[-1][0] > p['edge_recovery_m']:
+                continue
+            estimates = []
+            for _, stamp, points in list(samples)[-3:]:
+                if not 0 <= now-stamp <= p['edge_recovery_age_s']:
+                    break
+                x, y = ((points-pose[:2]) @ rot).T
+                uv = np.rint(detector.origin - np.column_stack((y, x))*detector.SCALE).astype(int)
+                shape = detector.map.shape[:2]
+                valid = ((uv >= 0) & (uv < shape[::-1])).all(axis=1)
+                mask = np.zeros(shape, np.uint8)
+                mask[uv[valid, 1], uv[valid, 0]] = 255
+                empty = np.zeros_like(mask)
+                view = SimpleNamespace(white=empty, yellow=empty)
+                setattr(view, color, mask)
+                detector.select_target(view)
+                if view.target is None:
+                    break
+                # The closest point must be on the measured curve, not a tip
+                # whose distance alone would create a spurious steering goal.
+                idx = np.argmin(((uv-view.target)**2).sum(axis=1))
+                if idx < 3 or idx+3 >= len(uv) or not valid[idx-3:idx+4].all():
+                    break
+                estimates.append(view.error)
+            if len(estimates) == 3:
+                errors.extend(estimates)
+        if errors and np.ptp(errors) <= p['edge_tolerance_m']:
+            return float(np.median(errors))
 
 
 class LaneHistory:

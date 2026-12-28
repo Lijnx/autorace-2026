@@ -1,5 +1,6 @@
 """Replay post-slalom JPEGs with recorded odometry; no ROS publishers."""
 import argparse
+from copy import copy
 import math
 from pathlib import Path
 
@@ -18,6 +19,22 @@ def stamp(msg):
     return msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
 
 
+def check_dropout(race, lane, detector, stamp_s):
+    """Simulate missing masks and a two-second stationary pause at this pose."""
+    edges = copy(race.edges)
+    edges.trace = edges.trace.copy()
+    edges.samples = {color: samples.copy() for color, samples in edges.samples.items()}
+    blank = copy(lane)
+    blank.yellow = np.zeros_like(lane.yellow)
+    blank.white = np.zeros_like(lane.white)
+    detector.select_target(blank)
+    edges.observe(stamp_s, race.travel, race.pose, blank, detector, race.p)
+    error = edges.target(race.pose, race.travel, stamp_s+2., race.p)
+    assert edges.target(race.pose, race.travel+.13, stamp_s+2., race.p) is None
+    assert edges.target(race.pose, race.travel, stamp_s+4.1, race.p) is None
+    return error
+
+
 def replay(path):
     root = Path(__file__).resolve().parents[2]/'src/robocar_lane/config'
     p = {}
@@ -34,6 +51,9 @@ def replay(path):
     reader.set_filter(bag.StorageFilter(topics=topics))
     detector = None
     before, after = [], []
+    dropout = {29: (.21, .255)} if path.name.startswith('20261228T091845Z-race-137-') else {}
+    if path.name.startswith('20261228T094235Z-race-140-'):
+        dropout = {27: (.13, .18), 267: (-.055, .055)}
     while reader.has_next():
         name, raw, recv, _ = reader.read_next_ext()
         msg = deserialize_message(raw, types[name])
@@ -50,6 +70,11 @@ def replay(path):
         elif name == topics[0] and race.start is not None:
             frame = cv2.imdecode(np.frombuffer(msg.data, np.uint8), cv2.IMREAD_COLOR)
             lane = detector.detect(frame)
+            if len(before) in dropout:
+                lo, hi = dropout[len(before)]
+                predicted = check_dropout(race, lane, detector, stamp(msg))
+                print('simulated dropout at frame', len(before), 'target (m):', predicted)
+                assert predicted is not None and lo <= predicted <= hi
             before.append(lane.error)
             race.image(stamp(msg), lane, detector, frame)
             after.append(lane.error)

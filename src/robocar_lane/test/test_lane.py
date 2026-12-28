@@ -9,7 +9,7 @@ import pytest
 import yaml
 
 from robocar_lane.control import Steering, front_range, stop_reason
-from robocar_lane.vision import LaneDetector
+from robocar_lane.vision import LaneDetector, Observation, history_view
 from lane_vision.start import placement
 
 
@@ -114,6 +114,62 @@ def test_inner_boundary_out_of_view(detector):
     assert not lane.yellow.any() and lane.white.any()
     assert .04 < lane.error < .14
     assert detector.detect(frame('zig')).error > .05
+
+
+@pytest.mark.parametrize('stop', ['distance', 'obstacle', 'stale_odom'])
+def test_post_slalom_recovery_on_measured_bend(detector, stop):
+    from mission_handlers.mission.mission_manager import MissionManager
+
+    p = PARAMS.copy()
+    for name in ('race', 'race_robot'):
+        p.update(yaml.safe_load((HERE.parent/f'config/{name}.yaml').read_text())
+                 ['lane_follower']['ros__parameters'])
+    race = MissionManager(p)
+    race.change('to_gate')
+    race.start = 1.
+    scan = SimpleNamespace(ranges=np.full(720, 2.), angle_min=-math.pi,
+                           angle_increment=math.pi/360, range_min=.05, range_max=16.)
+
+    def tick(t, s, visible=False):
+        # A left bend, centre radius .65 m. Render its outer edge in the axle frame.
+        a = s/.65
+        race.odom(t, (.65*math.sin(a), .65*(1-math.cos(a)), a), 0., 0.)
+        race.scan(t, scan)
+        race.detections(t, set())
+        mask = np.zeros(detector.map.shape[:2], np.uint8)
+        lane = Observation(mask.copy(), mask, None, None, None)
+        if visible:
+            x = (detector.origin[1]-np.arange(len(mask)))/detector.SCALE
+            y = .65-np.sqrt((.65+p['half_lane_m'])**2-x*x)
+            cols = np.rint(detector.origin[0]-y*detector.SCALE).astype(int)
+            mask[np.arange(len(mask))[:, None], cols[:, None]+np.arange(6)] = 255
+            detector.select_target(lane)
+            assert lane.error > .05
+        race.image(t, lane, detector)
+        return race.command(t, lane.error, .15 if visible else None, math.inf)
+
+    for i in range(6):
+        tick(1.+i*.2, i*.02, True)
+    for i in range(15):
+        assert tick(2.1+i*.1, .10) == (0., 0., 'sensor_pause')
+    v, w, state = tick(3.61, .10)
+    assert state == 'to_gate' and v == .1 and 0 < w <= .30
+    assert race.history.active
+    panel = history_view(np.zeros((472, 832, 3), np.uint8), race.edges, race.pose, True)
+    assert panel.shape == (696, 832, 3) and panel[472:].any()
+    assert race.edges.target(race.pose, race.travel, 6.1, p) is None
+    if stop == 'obstacle':
+        race.points = np.array([[.15, .0]])
+        assert race.command(3.63, None, None, math.inf) == (0., 0., 'footprint')
+    elif stop == 'stale_odom':
+        race.odom_stamp = 3.2
+        assert race.command(3.63, None, None, math.inf) == (0., 0., 'sensor_pause')
+        assert not race.edges.trace
+    else:
+        for i in range(1, 13):
+            v, w, state = tick(3.61+i*.1, .10+.01*i)
+            assert 0 < v <= .1 and 0 < w <= .30
+        assert tick(4.91, .23) == (0., 0., 'sensor_pause')
 
 
 @pytest.mark.parametrize('name', ['final_bend', 'final_squares'])

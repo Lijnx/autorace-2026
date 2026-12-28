@@ -248,7 +248,9 @@ class MissionManager:
         self.camera_fault = None
         if (self.phase in ('to_parking', 'to_gate') and self.p.get('edge_memory_m')
                 and self.odom_stamp is not None and abs(stamp-self.odom_stamp) <= .15):
-            self.edges.observe(self.travel, self.pose, lane, detector, self.p)
+            self.edges.observe(stamp, self.travel, self.pose, lane, detector, self.p)
+        else:
+            self.edges.missing = False
         if (self.phase == 'track' and self.p.get('lane_recovery_s') and lane.error is not None
                 and self.odom_stamp is not None and 0 <= stamp-self.odom_stamp <= .15):
             self.history.observe(stamp, self.pose, lane, detector, self.p)
@@ -333,14 +335,20 @@ class MissionManager:
                       and math.isfinite(error) and math.isfinite(yaw_rate))
         if lane_ready:
             self.history.active = False
-        elif (self.phase == 'track' and p.get('lane_recovery_s') and not self.camera_fault
-              and self.travel < p['roadworks_after_m']
+        elif (p.get('lane_recovery_s') and not self.camera_fault
               and (self.history.active or (self.pause_reason == 'lost_lane'
-                   and self.pause_since is not None and now-self.pause_since >= p['lane_recovery_s']))):
-            error = self.history.target(self.pose, now, p)
+                    and self.pause_since is not None and now-self.pause_since >= p['lane_recovery_s']))):
+            error = None
+            if self.phase == 'track' and self.travel < p['roadworks_after_m']:
+                error = self.history.target(self.pose, now, p)
+            elif (self.phase in ('to_parking', 'to_gate') and p.get('edge_recovery_m')
+                  and now-self.odom_stamp <= .15):
+                error = self.edges.target(self.pose, self.travel, now, p)
             if error is not None:
                 yaw_rate = float(np.clip(p['kp']*error, -p['max_yaw_rate'], p['max_yaw_rate']))
                 lane_ready = self.history.active = True
+        if not lane_ready:
+            self.history.active = False
         if self.pause_reason:
             if self.pause_since is None:
                 self.pause_since = now
@@ -460,8 +468,6 @@ class MissionManager:
             # increasing cruise speed and slow down on tight bends.
             curvature = yaw_rate/.10
             limit = p['speed']
-            if self.history.active:
-                limit = min(limit, p['lane_recovery_speed'], .10)
             if self.phase == 'accelerate':
                 stopping = math.sqrt(2*p['braking']*(self.brake_target-self.travel))
                 self.braking |= stopping < p['straight_speed']
@@ -475,6 +481,8 @@ class MissionManager:
                 if self.line_count >= 3:
                     remaining = self.line_target-self.travel-p['gate_stop_m']
                     limit = min(limit, max(.04, 1.8*remaining))
+            if self.history.active:
+                limit = min(limit, p['lane_recovery_speed'], .10)
             v = min(limit, p['max_yaw_rate']/max(.01, abs(curvature)))
             w = curvature*v
         minimum = -.10 if self.phase == 'park_reverse' and self.rear_clear else 0.

@@ -22,7 +22,7 @@ from std_msgs.msg import Float32, String
 import yaml
 
 from .control import Steering, front_range, stop_reason
-from .vision import LaneDetector
+from .vision import LaneDetector, history_view
 
 
 class LaneFollower(Node):
@@ -195,7 +195,10 @@ class LaneFollower(Node):
         if lane.error is not None:
             self.error_pub.publish(Float32(data=lane.error))
         if self.debug_pub.get_subscription_count():
-            debug = self.bridge.cv2_to_imgmsg(self.detector.debug(bgr, lane), 'bgr8')
+            view = self.detector.debug(bgr, lane)
+            if self.race:
+                view = history_view(view, self.race.edges, self.race.pose, self.following_history)
+            debug = self.bridge.cv2_to_imgmsg(view, 'bgr8')
             debug.header = msg.header
             self.debug_pub.publish(debug)
 

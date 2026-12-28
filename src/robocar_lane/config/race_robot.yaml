@@ -13,6 +13,8 @@ lane_follower:
     edge_spacing_m: 0.015
     edge_baseline_m: 0.055
     edge_tolerance_m: 0.05
+    edge_recovery_m: 0.12
+    edge_recovery_age_s: 4.0
     start_white_min: 180
     # Resolve competing white marks near speed bumps in the ground projection.
     paired_lane_width_m: [0.38, 1.04]
