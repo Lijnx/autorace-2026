@@ -45,7 +45,8 @@ def test_c1_boot_121_short_group_and_nearby_return():
     assert not track.clear(bench)
     track.filter_c1_outliers = True
     assert track.clear(bench)
-    scan.ranges[239] = .15
+    scan.ranges[239] = .14
+    assert track.points(bench).shape == (1, 2)
     assert not track.clear(bench)
 
 

@@ -54,7 +54,7 @@ def test_reject_blind_sector_and_clipped_returns():
     assert scan_points(scan, p) is None
 
 
-def test_c1_trial_ignores_only_isolated_invalid_samples():
+def test_c1_keeps_adjacent_obstacle_and_raw_scan():
     p = {'laser_yaw': math.pi, 'laser_x': -.13}
     scan = SimpleNamespace(ranges=np.full(720, math.inf), angle_min=-math.pi,
                            angle_increment=2*math.pi/719, range_min=.05, range_max=16.)
@@ -64,29 +64,51 @@ def test_c1_trial_ignores_only_isolated_invalid_samples():
     assert scan_points(scan, p) is None
     p['filter_c1_outliers'] = True
     assert scan_points(scan, p).shape == (0, 2)
-    scan.ranges[0] = .21
-    assert blocked(scan_points(scan, p), .1, 0., .021)
-    scan.ranges[588] = .15
-    assert scan_points(scan, p) is None
-    scan.ranges[588] = -math.inf
-    assert scan_points(scan, p) is None
-    scan.ranges[588] = math.inf
     scan.ranges[594:596] = math.inf
-    assert scan_points(scan, p) is None
+    assert scan_points(scan, p).shape == (0, 2)
+    scan.ranges[588] = scan.range_min
+    original = scan.ranges.copy()
+    points = scan_points(scan, p)
+    assert points.shape == (1, 2) and blocked(points, .3, 0., 0., lap=True)
+    np.testing.assert_array_equal(scan.ranges, original)
+    for bad in (0., -.001, -math.inf):
+        scan.ranges[588] = bad
+        assert scan_quality(scan, p)[0] == 'below_min'
 
 
-def test_c1_outliers_wrap_and_limits():
+def test_c1_boot_121_multiple_groups_and_front_cluster():
+    p = {'laser_yaw': math.pi, 'laser_x': -.13, 'filter_c1_outliers': True}
+    scan = SimpleNamespace(ranges=np.full(720, 2.), angle_min=-math.pi,
+                           angle_increment=math.tau/719, range_min=.05, range_max=16.)
+    # Red start 02:30:35 UTC, scans 54 and 113. Other bins are synthetic.
+    scan.ranges[[204, 205, 221, 222, 527, 528, 702, 703]] = np.repeat(
+        [.0035, .00275, .007, .013], 2)
+    reason, share, _ = scan_quality(scan, p)
+    assert not reason and share == 712/720
+    scan.ranges[:] = 2.
+    scan.ranges[707:711] = .00675
+    assert scan_points(scan, p).shape == (0, 2)
+    scan.ranges[711] = .24
+    assert blocked(scan_points(scan, p), .3, 0., 0., lap=True)
+    scan.range_min = .1
+    assert scan_quality(scan, p)[0] == 'below_min'
+    scan.range_min = .05
+    scan.angle_increment = math.pi/180
+    assert scan_quality(scan, p)[0] == 'below_min'
+
+
+def test_c1_missing_rays_reduce_front_and_rear_coverage():
     p = {'laser_yaw': math.pi, 'laser_x': -.13, 'filter_c1_outliers': True}
     scan = SimpleNamespace(ranges=np.full(720, 2.), angle_min=-math.pi,
                            angle_increment=math.pi/360, range_min=.05, range_max=16.)
-    scan.ranges[[719, 0, 1]] = .0465
-    assert scan_points(scan, p) is not None
-    scan.ranges[718] = .0465
-    assert scan_points(scan, p) is None
-    scan.ranges[718] = 2.
-    scan.ranges[[100, 101, 200, 201]] = .005
-    assert scan_points(scan, p) is None
+    scan.ranges[[718, 719, 0, 1]] = .0465
+    reason, share, gap = scan_quality(scan, p)
+    assert not reason and share == 716/720 and math.isclose(math.degrees(gap), 2.)
+    scan.ranges[:60] = scan.ranges[-60:] = .006
+    assert scan_quality(scan, p)[0] == 'blind'
     scan.ranges[:] = 2.
-    scan.ranges[0] = .005
-    scan.ranges[-1] = math.nan
-    assert scan_points(scan, p) is None
+    scan.ranges[300:420] = .006
+    assert not scan_quality(scan, p)[0]
+    assert scan_quality(scan, p, reverse=True)[0] == 'blind'
+    scan.ranges[:] = .006
+    assert scan_quality(scan, p)[0] == 'sparse'

@@ -18,32 +18,6 @@ def absolute(pose, origin):
     return origin[0] + c*x - s*y, origin[1] + s*x + c*y, normalize_angle(yaw + origin[2])
 
 
-def _isolated_c1_returns(scan, d, short):
-    """C1 Standard duplicates a sample across adjacent half-degree bins."""
-    if (len(d) != 720 or not .0499 <= scan.range_min <= .0501
-            or not .49 <= math.degrees(abs(scan.angle_increment)) <= .51
-            or short.sum() > 6):
-        return False
-    # Treat a short group as missing, never replace it with a free-space ray.
-    # Check across the wrap as well. A wider gap or nearby surface vetoes it.
-    starts = np.flatnonzero(short & ~np.roll(short, 1))
-    for start in starts:
-        width = 1
-        while short[(start+width) % len(d)]:
-            width += 1
-        if width > 3:
-            return False
-        left = d[(start - np.arange(1, 11)) % len(d)]
-        right = d[(start + width + np.arange(10)) % len(d)]
-        adjacent = np.r_[left[:4], right[:4]]
-        if not np.all(np.isposinf(adjacent) | ((adjacent >= .35) & (adjacent <= scan.range_max))):
-            return False
-        context = np.r_[left, right]
-        if not np.any(np.isfinite(context) & (context >= .35) & (context <= scan.range_max)):
-            return False
-    return True
-
-
 def blind_arc(angles, half_angle, increment):
     """Largest uncovered arc in the direction of travel, including sector edges."""
     if not len(angles):
@@ -70,10 +44,13 @@ def scan_quality(scan, p, reverse=False):
     gap = blind_arc(a, half, scan.angle_increment)
     if reverse:
         gap = max(gap, blind_arc(a-math.pi, half, scan.angle_increment))
-    short = d < scan.range_min
+    # C1 Standard can report several groups of positive sub-minimum ranges
+    # per revolution. They remain missing in both coverage and scan_points.
+    c1 = (p.get('filter_c1_outliers', False) and len(d) == 720
+          and math.isclose(scan.range_min, .05, abs_tol=1e-7)
+          and .49 <= math.degrees(abs(scan.angle_increment)) <= .51)
     reason = ''
-    if short.any() and not (p.get('filter_c1_outliers', False) and np.all(d[short] > 0)
-                            and _isolated_c1_returns(scan, d, short)):
+    if np.any(d <= 0) or (not c1 and np.any(d < scan.range_min)):
         reason = 'below_min'
     elif valid.mean() < p.get('min_usable_share', .25):
         reason = 'sparse'

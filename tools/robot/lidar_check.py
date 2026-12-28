@@ -68,7 +68,7 @@ def main():
           f'gap={intervals.max():.3f} s, age={max(ages):.3f} s')
     print(f'min usable={min(shares):.2%}, max blind ahead={max(gaps):.2f} degrees')
     print('strict:', dict(reasons), 'short rays:', len(short), 'min m:', min(short, default=None))
-    print('C1 isolated: accepted', filtered, 'of which blocked on straight:', obstacles)
+    print('C1 race: accepted', filtered, 'of which blocked on straight:', obstacles)
     node.destroy_node()
     rclpy.shutdown()
     if reasons['valid'] != len(scans) or intervals.max() > .55 or len(scans) < 80:

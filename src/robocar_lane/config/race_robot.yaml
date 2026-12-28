@@ -5,7 +5,7 @@ lane_follower:
     # Nose 10 cm before the near edge of the chequered strip.
     start_behind_m: 0.20
     start_white_min: 180
-    # C1 Standard, Orange Pi: exclude only isolated sub-minimum returns.
+    # C1 Standard: positive ranges below 50 mm count as missing rays.
     filter_c1_outliers: true
     # Narrow camera: give the C1 precedence after a stationary survey.
     parking_lidar_s: 0.5

@@ -8,6 +8,8 @@
 
 `fused_map` импортирует `LaneDetector` из `lane_vision.vision` и читает `lane_vision/config/lane.yaml`. `roadworks.py` использует `motion_control.kinematics`. Сборка с зависимостями: `colcon build --symlink-install --packages-up-to lidar_perception`.
 
+В [физическом профиле гонки](../robocar_lane/config/race_robot.yaml) `scan_quality` и `scan_points` учитывают положительные показания C1 Standard ниже 50 мм как пропуски. Соседние точки в рабочем диапазоне сохраняются. Ограничения на слепой сектор и долю пригодных лучей действуют и при включённом `filter_c1_outliers`. По умолчанию для других профилей показание ниже `range_min` отклоняет весь скан.
+
 ~~~text
 lidar_perception/
 ├── lidar_perception/

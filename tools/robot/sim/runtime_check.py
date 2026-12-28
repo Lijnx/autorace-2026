@@ -201,13 +201,16 @@ class Model(Node):
                 self.scan.ranges[0] = .52
             if self.fault('floor_corner'):
                 self.scan.ranges[270] = .17
-            if self.scenario == 'floor_track_c1':
-                self.scan.ranges[589] = self.scan.ranges[590] = .00475
+            if self.scenario in ('floor_track_c1', 'floor_track_c1_noise'):
+                # Boot 121: several groups per revolution, including four
+                # consecutive short returns. Leave bin 0 for a real obstacle.
+                for i in (204, 205, 221, 222, 527, 528, 716, 717, 718, 719):
+                    self.scan.ranges[i] = .00675
             if self.scenario == 'floor_track_park_obstacle' and self.speed < -.035:
                 self.scan.ranges[360] = .12  # 25 cm behind the axle
             if self.scenario == 'floor_track_recover':
-                # Four adjacent short rays must still force a stop with the C1 filter.
-                for i in range(589, 593):
+                # A continuous 60 degree blind arc across the front still stops motion.
+                for i in range(-60, 60):
                     self.scan.ranges[i] = .00475 if len(self.commands) >= 12 and not self.holds else 2.
             if (self.fault('floor_track_obstacle') or self.fault('floor_track_c1')
                     or self.fault('floor_track_race') or self.fault('floor_track_race_parking')):
@@ -481,7 +484,8 @@ def check_track(bench, model, case, track, directory, faults, recovering):
             raise
         print('Confirmed stop:', exc)
     else:
-        assert (case in ('track', 'track_glitches') or recovering) and 2.87 < model.distance < 3.03
+        assert case in ('track', 'track_glitches', 'track_c1_noise') or recovering
+        assert 2.87 < model.distance < 3.03
         assert max(model.commands) >= .29
     assert model.guided_count == (2 if recovering else 1)
     assert model.arm_requests == ([True] if case == 'track_disarm' else [True, False])
