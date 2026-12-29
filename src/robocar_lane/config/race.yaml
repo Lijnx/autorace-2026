@@ -45,6 +45,11 @@ lane_follower:
     parking_gate_after_m: 1.5
     parking_gate_limit_m: 3.75
     gate_after_m: 4.1
+    gate_line_contrast: 30  # HSV value above the brighter of the two pavement samples
+    gate_line_spread_m: 0.03
+    gate_line_lock_m: 0.30  # freeze the estimate before braking
+    gate_line_adjust_m: 0.10  # maximum forward correction from the first median
+    gate_seen_s: 0.60
     gate_stop_m: 0.135  # axle to near edge; nose extends another 66 mm
     gate_limit_m: 7.30  # fail closed before the boom if the line was missed
     finish_limit_m: 2.25

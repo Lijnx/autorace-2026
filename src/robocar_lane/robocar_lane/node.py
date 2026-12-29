@@ -67,6 +67,11 @@ class LaneFollower(Node):
                     and 0 <= self.p['start_behind_m'] <= .23 and 0 < self.p['no_progress_s'] <= 25.
                     and 0 < self.p['odom_timeout'] <= .35
                     and .135 <= self.p['gate_stop_m'] <= .46 and self.p['gate_open_s'] >= .40
+                    and 0 < self.p['gate_line_contrast'] <= 255
+                    and 0 < self.p['gate_line_spread_m'] <= .03
+                    and .18 < self.p['gate_line_lock_m'] < .70
+                    and 0 <= self.p['gate_line_adjust_m'] <= .10
+                    and 0 < self.p['gate_seen_s'] <= .60
                     and 0 < self.p['gate_after_m'] < self.p['gate_limit_m'] <= 7.30
                     and 0 < self.p['finish_limit_m'] <= 2.25
                     and 0 < self.p['max_duration_s'] <= 600 and 0 < self.p['max_travel_m'] <= 30
@@ -290,6 +295,10 @@ class LaneFollower(Node):
                     a, b, c = self.race.layout.near
                     side = 'left' if self.race.side == 1 else 'right'
                     self.get_logger().info(f'Blocks: first={side} gaps={b-a:.3f},{c-b:.3f} m')
+                if state == 'gate_wait':
+                    self.get_logger().info(
+                        f'Stop line s={self.race.line_target:.3f} m, '
+                        f'recent gate={self.race.gate_visible(now)}, closed={self.race.closed_at_stop}')
                 if state == 'park_align':
                     parking = self.race.parking
                     cell = ('left', 'right')[parking.cell] if parking.cell is not None else 'unknown'

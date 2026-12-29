@@ -215,6 +215,62 @@ def test_stale_data_needs_fresh_scans_and_standstill(race, sensor):
     assert race.fault == 'sensor_timeout'
 
 
+def gate_frame(race, t, distance):
+    road = np.zeros((152, 273, 3), np.uint8)
+    if distance is not None:
+        end = 177 - round(distance*200)
+        road[end-8:end, 106:166] = 220
+    race.image(t, SimpleNamespace(road=road), SimpleNamespace(origin=(136, 176), SCALE=200))
+
+
+def test_gate_line_needs_three_consecutive_consistent_positions(race):
+    race.change('to_gate')
+    race.travel = 6.
+    for i, d in enumerate((.50, .52, .54, None, .48, .46)):
+        gate_frame(race, 1.+i*.05, d)
+        assert race.line_target is None
+    gate_frame(race, 1.30, .47)
+    assert race.line_target == pytest.approx(6.47)
+    # Even without a flag the last reliable line remains a stopping target.
+    race.travel = 6.335
+    gate_frame(race, 1.35, None)
+    race.detections(1.35, set())
+    assert cmd(race, 1.35) == (0., 0., 'gate_wait')
+    assert not race.closed_at_stop
+
+
+@pytest.mark.parametrize('flag', ['barrier_closed', 'barrier_open'])
+def test_gate_refinement_needs_recent_flag_in_search_zone(race, flag):
+    race.change('to_gate')
+    race.travel = race.gate_after-.01
+    for t in (1., 1.1, 1.2):
+        race.detections(t, {flag})
+    assert not race.gate_visible(1.2) and not race.seen_closed
+    race.travel = 4.2
+    for i, d in enumerate((.49, .50, .51, .52, .53)):
+        gate_frame(race, 1.21+i*.02, d)
+    assert race.line_target == pytest.approx(4.70)
+    race.detections(1.3, {flag})
+    race.detections(1.4, set())
+    assert not race.gate_visible(1.4)
+    race.detections(1.5, {flag})
+    assert race.gate_visible(1.5)
+    gate_frame(race, 1.5, .54)
+    assert race.line_target == pytest.approx(4.73)
+    for t in (1.55, 1.60, 1.65):
+        gate_frame(race, t, .62)
+    assert race.line_target == pytest.approx(4.73)  # too far from the initial median
+    assert not race.gate_visible(1.91)
+    for t in (1.91, 1.95, 2.):
+        gate_frame(race, t, .56)
+    assert race.line_target == pytest.approx(4.73)
+    race.travel = 4.46
+    for t in (2.1, 2.2, 2.3):
+        race.detections(t, {flag})
+        gate_frame(race, t, .24)
+    assert race.line_target == pytest.approx(4.73)  # frozen near the line
+
+
 def test_gate_requires_closed_then_fresh_open_after_stop(race):
     race.start = .1
     race.change('to_gate')
@@ -248,6 +304,26 @@ def test_gate_requires_closed_then_fresh_open_after_stop(race):
     assert cmd(race, t+.01) == (0., 0., 'gate_closed')
 
 
+def test_gate_visible_from_roadworks_cannot_authorize_crossing(race):
+    race.start = .1
+    race.change('to_gate')
+    race.travel = 1.8
+    for t in (1., 1.05, 1.1):
+        race.detections(t, {'barrier_closed'})
+    race.travel = 6.7
+    for t in (1.15, 1.20, 1.25):
+        gate_frame(race, t, .31)
+    race.travel += .175
+    assert cmd(race) == (0., 0., 'gate_wait')
+    assert not race.closed_at_stop
+    for t in np.arange(1.35, 2.65, .1):
+        race.odom(t, (0., 0., 0.), 0., 0.)
+        race.scan_stamp = race.image_stamp = t
+        race.detections(t, {'barrier_open'})
+        assert cmd(race, t) == (0., 0., 'gate_wait')
+    assert race.seen_open >= race.p['gate_frames'] and not race.can_release
+
+
 @pytest.mark.parametrize('line', [False, True])
 def test_no_gate_ignores_stop_line_and_still_finishes(race, line):
     race.p['no_gate'] = True
@@ -262,7 +338,7 @@ def test_no_gate_ignores_stop_line_and_still_finishes(race, line):
         race.detections(t, set())
         race.image(t, SimpleNamespace(road=road), det)
     race.travel += .20
-    assert race.line_count == 0 and cmd(race) == (.12, 0., 'to_gate')
+    assert race.line_target is None and cmd(race) == (.12, 0., 'to_gate')
     race.travel += .06
     assert cmd(race)[2] == 'finish'
     road[:] = 0

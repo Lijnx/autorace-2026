@@ -1,5 +1,7 @@
 """Single race supervisor. All times are ROS seconds, all distances in metres."""
+from collections import deque
 import math
+from statistics import median
 
 import cv2
 import numpy as np
@@ -41,7 +43,9 @@ class MissionManager:
         self.camera_fault = self.wait_reason = None
         self.detector_stamp = self.ready = self.gate_time = None
         self.line_target = self.hold_pose = None
-        self.line_count = 0
+        self.line_estimates = deque(maxlen=3)
+        self.line_limit = None
+        self.gate_sightings = deque(maxlen=2)
         self.closed_at_stop = False
         self.open_since = None
         self.light = self.barrier = 'unknown'
@@ -64,6 +68,36 @@ class MissionManager:
         self.heading_ready = False
         self.rear_clear = False
         self.gate_after, self.gate_limit = p['gate_after_m'], p['gate_limit_m']
+
+    def searching_gate(self):
+        return (self.phase == 'to_gate' and not self.p.get('no_gate')
+                and self.travel-self.entered > self.gate_after)
+
+    def gate_visible(self, stamp):
+        return (len(self.gate_sightings) == 2 and self.gate_sightings[-1] <= stamp
+                and stamp-self.gate_sightings[0] <= self.p['gate_seen_s'])
+
+    def observe_line(self, stamp, road, detector):
+        p = self.p
+        if self.line_target is not None and self.line_target-self.travel <= p['gate_line_lock_m']:
+            return
+        distance = line_distance(road, detector.origin, detector.SCALE, p['gate_line_contrast'])
+        if distance is None or not .18 < distance < .70:
+            self.line_estimates.clear()
+            return
+        # Sliding median of positions along the route (autorace-team 97c1b6d).
+        estimates = self.line_estimates
+        estimates.append(self.travel + distance)
+        if len(estimates) < 3 or max(estimates)-min(estimates) > p['gate_line_spread_m']:
+            return
+        target = median(estimates)
+        if self.line_target is None:
+            self.line_limit = target + p['gate_line_adjust_m']
+        elif target > self.line_target:
+            # A missed flag must never move a planned stop farther away.
+            if not self.gate_visible(stamp) or target > self.line_limit:
+                return
+        self.line_target = target
 
     def detections(self, stamp, labels):
         if self.detector_stamp is not None:
@@ -91,7 +125,10 @@ class MissionManager:
                 self.green += 1
             else:
                 self.green = 0
-        if self.phase in ('to_gate', 'gate_wait'):
+        searching = self.searching_gate()
+        if searching and self.barrier in ('closed', 'open'):
+            self.gate_sightings.append(stamp)
+        if searching or self.phase == 'gate_wait':
             self.seen_closed = self.seen_closed+1 if self.barrier == 'closed' else 0
             if self.phase == 'gate_wait' and stamp > self.gate_time:
                 if self.seen_closed >= 3:
@@ -112,6 +149,11 @@ class MissionManager:
     def change(self, phase):
         self.history.clear()
         self.edges.clear()
+        if phase == 'to_gate':
+            self.line_estimates.clear()
+            self.line_target = self.line_limit = None
+            self.gate_sightings.clear()
+            self.seen_closed = 0
         self.phase = phase
         self.entered = self.travel
         self.stationary = None
@@ -121,6 +163,8 @@ class MissionManager:
         if self.fault:
             return 0., 0., self.fault
         if reason in RECOVERABLE and self.phase != 'done':
+            self.line_estimates.clear()
+            self.gate_sightings.clear()
             if reason != 'lost_lane':
                 self.history.clear()
                 self.edges.clear()
@@ -282,17 +326,8 @@ class MissionManager:
                 self.parking.approach(self.pose, lane.white, detector)
         if self.phase == 'park_select' and self.held(.20) and bgr is not None:
             self.parking.image(self.pose, lane.road, bgr, detector)
-        if (self.phase == 'to_gate' and not self.p.get('no_gate')
-                and self.travel-self.entered > self.gate_after):
-            distance = line_distance(lane.road, detector.origin, detector.SCALE)
-            if distance is not None and .18 < distance < .70 and self.line_count < 3:
-                target = self.travel + distance
-                if self.line_target is None or abs(self.line_target-target) > .04:
-                    self.line_count = 0
-                self.line_target = target
-                self.line_count += 1
-            elif self.line_count < 3:
-                self.line_count = 0
+        if self.searching_gate():
+            self.observe_line(stamp, lane.road, detector)
         elif self.phase == 'finish':
             distance = finish_distance(lane.road, detector.origin, detector.SCALE)
             if distance is not None and .23 < distance < .66:
@@ -441,7 +476,7 @@ class MissionManager:
         elif self.phase == 'to_gate':
             if self.travel-self.entered > self.gate_limit:
                 return self.stop('missing_stop_line')
-            if (self.line_count >= 3 and
+            if (self.line_target is not None and
                     self.line_target-self.travel <= p['gate_stop_m'] + p['stop_tolerance_m']):
                 self.change('gate_wait')
                 self.gate_time = now
@@ -484,7 +519,7 @@ class MissionManager:
                 limit = p['roadworks_speed']
             elif self.phase == 'to_gate' and self.travel-self.entered >= self.gate_after:
                 limit = p['gate_approach_speed']
-                if self.line_count >= 3:
+                if self.line_target is not None:
                     remaining = self.line_target-self.travel-p['gate_stop_m']
                     limit = min(limit, max(.04, 1.8*remaining))
             v = min(limit, p['max_yaw_rate']/max(.01, abs(curvature)))

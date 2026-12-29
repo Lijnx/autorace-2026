@@ -147,6 +147,17 @@ def test_gate_bend_divider_or_glare_by_tracked_yellow(monkeypatch, detector, nam
     assert race.command(t+.02, lane.error, yaw, math.inf) == (0., 0., 'footprint')
 
 
+def test_gate_line_rejects_glare_on_boot_147(detector):
+    from mission_handlers.stop_line.stop_line_handler import line_distance
+
+    # Frame 434 after TO_GATE: the old white mask completed a false triplet.
+    road = frame('line147_road')
+    assert line_distance(road, detector.origin, detector.SCALE, min_contrast=-255) == .545
+    assert line_distance(road, detector.origin, detector.SCALE) is None
+    road[84:92, 100:172] = 235
+    assert line_distance(road, detector.origin, detector.SCALE) == .425
+
+
 def test_gate_bend_keeps_possible_right_edge(detector):
     from mission_handlers.mission.recovery import EdgeHistory
 
