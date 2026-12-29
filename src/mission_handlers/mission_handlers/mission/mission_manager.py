@@ -11,7 +11,7 @@ from lidar_perception.roadworks import (
     slalom, update_blocks,
 )
 from ..parking.station import Parking
-from ..barrier.barrier_handler import barrier_state, gate_corridor_clear
+from ..barrier.barrier_handler import GateFlag, barrier_state, gate_corridor_clear
 from ..finish.finish_handler import finish_distance
 from ..traffic_light.traffic_light_handler import light_state
 from ..stop_line.stop_line_handler import line_distance
@@ -47,6 +47,8 @@ class MissionManager:
         self.line_limit = None
         self.gate_sightings = deque(maxlen=2)
         self.closed_at_stop = False
+        self.gate_flag = GateFlag()
+        self.gate_release = None
         self.open_since = self.last_open = self.clear_since = None
         self.light = self.barrier = 'unknown'
         self.release = not supervised_start  # physical supervisor authorizes motion after Guided/enable
@@ -135,6 +137,8 @@ class MissionManager:
                 self.closed_at_stop = True
             # An ambiguous frame containing a lowered flag vetoes release.
             if 'barrier_closed' in labels:
+                if self.clear_since is not None and stamp >= self.clear_since:
+                    self.gate_flag.reset()
                 self.reset_opening()
             elif self.barrier == 'open' and self.closed_at_stop:
                 if self.last_open is None or stamp-self.last_open > self.p['detector_timeout']:
@@ -148,6 +152,7 @@ class MissionManager:
     def reset_opening(self):
         self.seen_open = 0
         self.open_since = self.last_open = self.clear_since = None
+        self.gate_flag.clear_since = None
 
     def green_confirmed(self):
         return (self.green >= self.p['green_frames'] and self.green_since is not None
@@ -165,6 +170,8 @@ class MissionManager:
             self.seen_closed = 0
         if phase == 'gate_wait':
             self.closed_at_stop = False
+            self.gate_flag.reset()
+            self.gate_release = None
             self.seen_closed = 0
             self.reset_opening()
         self.phase = phase
@@ -182,6 +189,7 @@ class MissionManager:
                 self.history.clear()
                 self.edges.clear()
             self.green = self.seen_closed = self.pair_count = 0
+            self.gate_flag.reset()
             self.reset_opening()
             self.zone.clear()
             self.recovery_scans = 3
@@ -243,6 +251,9 @@ class MissionManager:
             abs(velocity) > .005 or abs(spin) > .025)
         if moving:
             self.stationary = None
+            if self.phase == 'gate_wait':
+                self.gate_flag.reset()
+                self.seen_closed = 0
         elif self.stationary is None:
             self.stationary = stamp
         if self.phase in HOLDS and not self.supervised_start:
@@ -258,6 +269,7 @@ class MissionManager:
             return
         if self.scan_stamp is not None and stamp-self.scan_stamp > self.p['scan_timeout']:
             self.clear_since = None
+            self.gate_flag.reset()
         self.points = scan_points(scan, self.p)
         if self.parking and self.phase.startswith('park_'):
             self.rear_clear = not scan_quality(scan, self.p, reverse=True)[0]
@@ -273,7 +285,12 @@ class MissionManager:
         if self.pause_reason:
             return
         if self.phase == 'gate_wait' and stamp > self.gate_time:
-            if not gate_corridor_clear(self.points, self.p):
+            clear = gate_corridor_clear(self.points, self.p)
+            closed = (self.seen_closed >= 3 and self.stationary is not None
+                      and stamp >= self.stationary
+                      and abs(stamp-self.detector_stamp) <= self.p['detector_timeout'])
+            self.gate_flag.observe(stamp, scan, self.p, closed, clear)
+            if not clear:
                 self.clear_since = None
             elif self.clear_since is None:
                 self.clear_since = stamp
@@ -503,13 +520,17 @@ class MissionManager:
                 self.change('gate_wait')
                 self.gate_time = now
         if self.phase == 'gate_wait':
+            raised = (self.seen_open >= p['gate_frames'] and self.last_open is not None
+                      and now-self.last_open <= p['detector_timeout']
+                      and self.last_open-self.open_since >= max(p['gate_open_s'], p['gate_clear_s']))
+            gone = (self.gate_flag.clear_since is not None
+                    and self.scan_stamp-self.gate_flag.clear_since >= p['gate_clear_s'])
             self.can_release = (lane_ready and not self.recovery_scans and self.held(p['gate_wait_s'])
-                                and self.closed_at_stop and self.seen_open >= p['gate_frames']
-                                and self.last_open is not None and self.clear_since is not None
-                                and now-self.last_open <= p['detector_timeout']
-                                and self.last_open-self.open_since >= max(p['gate_open_s'], p['gate_clear_s'])
+                                and self.closed_at_stop and (raised or gone)
+                                and self.clear_since is not None
                                 and self.scan_stamp-self.clear_since >= p['gate_clear_s'])
             if self.can_release and self.release:
+                self.gate_release = 'raised flag' if raised else 'lidar through flag zone'
                 self.change('gate_cross')
         if self.phase == 'gate_cross' and self.travel-self.entered > GATE_CROSS_M:
             self.change('finish')

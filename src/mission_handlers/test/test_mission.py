@@ -271,13 +271,16 @@ def test_gate_refinement_needs_recent_flag_in_search_zone(race, flag):
     assert race.line_target == pytest.approx(4.73)  # frozen near the line
 
 
-def gate_tick(race, t, label, distance=2.):
+def gate_tick(race, t, label, distance=2., *, flag=None):
     scan = SimpleNamespace(ranges=np.full(720, 2.), angle_min=-math.pi,
-                           angle_increment=math.pi/360, range_min=.05, range_max=16.)
+                           angle_increment=math.tau/719, range_min=.05, range_max=16.)
     # C1 faces backwards. Place the flag in front, relative to the axle.
     scan.ranges[:12] = distance-race.p['laser_x']
     if not np.isfinite(distance):
         scan.ranges[:] = distance
+    if flag is not None:
+        start, mm = flag
+        scan.ranges[np.arange(start, start+len(mm)) % 720] = np.asarray(mm)/1000
     race.odom(t, (0., 0., 0.), 0., 0.)
     race.image_stamp = t
     race.detections(t, {label} if label else set())
@@ -327,17 +330,64 @@ def test_gate_needs_continuous_clear_scans(race, obstacle):
     assert result[2] == 'gate_cross'
 
 
-def test_gate_unknown_after_one_open_or_reclosed_stays_stopped(race):
+def test_gate_unknown_without_lidar_confirmation_stays_stopped(race):
     race.change('gate_wait')
     race.start = race.gate_time = 1.25
     for i in range(10):
-        gate_tick(race, 1.35+.1*i, 'barrier_closed', .266)
+        gate_tick(race, 1.35+.1*i, 'barrier_closed')
     for i in range(42):
         assert gate_tick(race, 2.5+.1*i, 'barrier_open' if i == 2 else None)[2] == 'gate_wait'
     for i in range(45):
         label = 'barrier_closed' if i == 25 else 'barrier_open'
         assert gate_tick(race, 6.7+.1*i, label) == (0., 0., 'gate_wait')
     assert not race.can_release
+
+
+@pytest.mark.parametrize('flag,open_frame', [
+    # C1 rays at +0.98 s (165) and +0.96 s (167) from GATE_WAIT, in mm.
+    ((710, [345.5, 345.5, 345.5, 345.5, 346.25, 346.25, 346.75, 346.25, 346., 345.,
+            345., 345.75, 346.75, 346.5, 347.25, 347.25]), None),
+    ((705, [385.25, 385.25, 385.25, 385., 385., 384.75, 384.75, 384.75, 384.75,
+            384.75, 384.5, 384.75, 384.75, 384.75, 384.75]), 0),
+])
+def test_gate_flag_leaves_camera_165_167(race, flag, open_frame):
+    race.change('gate_wait')
+    race.start = race.gate_time = 1.25
+    for i in range(10):
+        assert gate_tick(race, 1.35+.1*i, 'barrier_closed', flag=flag) == (0., 0., 'gate_wait')
+    for i in range(30):
+        label = 'barrier_open' if i == open_frame else None
+        assert gate_tick(race, 2.5+.1*i, label) == (0., 0., 'gate_wait')
+    assert gate_tick(race, 5.5, None)[2] == 'gate_cross'
+    assert race.gate_release == 'lidar through flag zone'
+    race.detections(5.51, {'barrier_closed'})
+    assert cmd(race, 5.51) == (0., 0., 'gate_closed')
+
+
+@pytest.mark.parametrize('event', ['one_scan', 'no_camera', 'movement', 'closed', 'invalid',
+                                   'blind', 'stale', 'obstacle'])
+def test_gate_lidar_release_interlocks(race, event):
+    race.change('gate_wait')
+    race.start = race.gate_time = 1.25
+    for i in range(10):
+        label = None if event == 'no_camera' else 'barrier_closed'
+        distance = 2. if event == 'one_scan' and i != 9 else .266
+        gate_tick(race, 1.35+.1*i, label, distance)
+    for i in range(65):
+        t = 2.5+.1*i
+        if i == 28 and event == 'movement':
+            race.odom(t-.01, (0., 0., 0.), .04, 0.)
+        if i == 28 and event == 'stale':
+            race.stop('stale_detector')
+        label = 'barrier_closed' if event == 'closed' and i == 28 else None
+        distance = math.inf if event == 'blind' else 2.
+        if i == 28 and event in ('invalid', 'obstacle'):
+            distance = math.nan if event == 'invalid' else .34
+        result = gate_tick(race, t, label, distance)
+        if event == 'obstacle' and i == 59:
+            assert result[2] == 'gate_cross'
+            return
+        assert result == (0., 0., 'gate_wait') and not race.can_release
 
 
 def test_gate_visible_from_roadworks_cannot_authorize_crossing(race):

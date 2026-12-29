@@ -56,6 +56,7 @@ lane_follower:
     gate_wait_s: 0.75
     gate_timeout: 60.0
     gate_frames: 4
+    gate_flag_scans: 3  # consecutive scans of the same lowered flag while stationary
     gate_open_s: 0.40
     gate_clear_s: 3.0  # continuous clear scans and no return of the lowered flag
     gate_clear_m: 0.655  # forward from the axle
