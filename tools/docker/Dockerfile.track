@@ -1,0 +1,44 @@
+# Offline overlay for the validated Lyrical bench. No Pixhawk or GPU needed at build time.
+ARG ROBOT_BASE=autorace-robot:lyrical
+FROM ${ROBOT_BASE}
+USER root
+SHELL ["/bin/bash", "-eo", "pipefail", "-c"]
+WORKDIR /ws
+COPY local/vision_msgs-4.2.0.tar.gz /tmp/vision.tar.gz
+RUN echo 'f350a1e83ddbabbebbb77be437ac26f85318113508d9bb588244f9917198ba3f  /tmp/vision.tar.gz' | sha256sum -c - && \
+    rm -rf src build install log && mkdir src && \
+    tar xzf /tmp/vision.tar.gz -C src --strip-components=1 --wildcards '*/vision_msgs/*' '*/LICENSE' && \
+    source /opt/ros/lyrical/setup.bash && \
+    CMAKE_BUILD_PARALLEL_LEVEL=2 MAKEFLAGS=-j2 colcon build --packages-select vision_msgs \
+      --cmake-args -DBUILD_TESTING=OFF
+COPY src/lane_vision src/lane_vision
+COPY src/motion_control src/motion_control
+COPY src/lidar_perception src/lidar_perception
+COPY src/mission_handlers src/mission_handlers
+COPY src/images src/images
+COPY src/object_detection src/object_detection
+COPY src/robocar_lane src/robocar_lane
+COPY src/robocar_hardware src/robocar_hardware
+ARG RUN_TESTS=true
+RUN source /opt/ros/lyrical/setup.bash && source /opt/ardu_ws/install/local_setup.bash && \
+    source install/local_setup.bash && \
+    colcon build --symlink-install --packages-skip vision_msgs --parallel-workers 2 && \
+    source install/local_setup.bash && \
+    if [[ "$RUN_TESTS" == true ]]; then \
+      colcon test --packages-skip vision_msgs --executor sequential --return-code-on-test-failure && \
+      colcon test-result --verbose; \
+    else \
+      [[ "$RUN_TESTS" == false ]] && python3 -c 'from robocar_hardware.track import perception; from mission_handlers.mission.mission_manager import MissionManager'; \
+    fi
+COPY models/best.rknn models/best.rknn
+# Lap overlay only. Match the linear cap from Eugen2255/autorace-team's fast lap.
+# Fail on an unknown upstream release. Preserve reverse, yaw, ramps and watchdog.
+RUN core=$(find /opt/ardu_ws/install/robocar_runtime -name core.py -print) && \
+    test "$(grep -Fc 'max(-0.1, min(0.1, v))' "$core")" = 1 && \
+    sed -i 's/max(-0\.1, min(0\.1, v))/max(-0.1, min(0.3, v))/' "$core"
+COPY --chmod=755 tools/docker/robot-entrypoint.sh /usr/local/bin/robot-entrypoint
+# A private upload (umask 077) must still be readable by the runtime user.
+RUN chmod -R a+rX /ws/src /ws/models
+USER 1000:1000
+RUN robot-entrypoint python3 -c 'from robocar_hardware.track import perception; from pathlib import Path; Path("src/robocar_lane/config/race.yaml").read_text()'
+RUN robot-entrypoint python3 -c 'from robocar_runtime.core import ControlGuard; g=ControlGuard(); g.enable(True); assert g.receive((.4,0,0,0,0,0),1,1,1,"base_link"); assert [g.step(True,1,1,.1) for i in range(16)][-1] == (.3,0.) and g.step(True,1,2,.1)==(0.,0.)'

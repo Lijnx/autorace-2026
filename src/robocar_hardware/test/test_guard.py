@@ -29,6 +29,15 @@ def test_one_attempt_per_boot(tmp_path):
     bench.reserve_wheel_test(tmp_path, 85, 85)
 
 
+def test_failed_sync_blocks_start_and_keeps_attempt(monkeypatch, tmp_path):
+    monkeypatch.setattr(bench.os, 'fsync', Mock(side_effect=OSError('disk error')))
+    monkeypatch.setattr(bench.rclpy, 'spin_once', lambda *args, **kwargs: None)
+    with pytest.raises(OSError, match='disk error'):
+        bench.Bench.reserve_attempt(Mock(), tmp_path, 124, 124, lambda: None)
+    with pytest.raises(RuntimeError, match='Повторный Arm'):
+        bench.check_boot(tmp_path, 124, 124)
+
+
 def test_check_floor_cli_no_prompt_or_drive(monkeypatch, tmp_path):
     node = Mock(domain=23)
     monkeypatch.setattr(bench, 'Bench', Mock(return_value=node))

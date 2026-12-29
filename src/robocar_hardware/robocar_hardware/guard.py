@@ -74,19 +74,7 @@ def turn_clearance(scan, cfg):
     return ''
 
 
-def sensor_error(now_ns, scan, odom, p, *, on_stand=False, wheels_free=False):
-    if scan is None or not 0 <= age(now_ns, scan) <= p['scan_timeout_s']:
-        return 'stale_scan'
-    if scan.header.frame_id != 'laser_frame':
-        return 'invalid_scan_frame'
-    # Only the dedicated raised-wheel pulse has no path to check.
-    if not (on_stand and wheels_free):
-        distance = front_range(scan, p['laser_yaw_rad'], p['front_half_angle_rad'])
-        if distance is None or not math.isfinite(distance):
-            return 'invalid_front_range'
-        if (footprint_blocked(scan, p['laser_yaw_rad']) if on_stand
-                else distance < p['clearance_m']):
-            return 'obstacle'
+def odom_error(now_ns, odom, p):
     if odom is None or not 0 <= age(now_ns, odom) <= p['odom_timeout_s']:
         return 'stale_odom'
     if odom.header.frame_id != 'odom' or odom.child_frame_id != 'base_footprint':
@@ -95,6 +83,24 @@ def sensor_error(now_ns, scan, odom, p, *, on_stand=False, wheels_free=False):
     if not all(math.isfinite(x) for x in (twist.linear.x, twist.linear.y, twist.angular.z)):
         return 'invalid_odom_velocity'
     return ''
+
+
+def sensor_error(now_ns, scan, odom, p, *, on_stand=False, wheels_free=False, lap=False):
+    if lap and (error := odom_error(now_ns, odom, p)):
+        return error
+    if scan is None or not 0 <= age(now_ns, scan) <= p['scan_timeout_s']:
+        return 'stale_scan'
+    if scan.header.frame_id != 'laser_frame':
+        return 'invalid_scan_frame'
+    # Only the dedicated raised-wheel pulse has no path to check.
+    if not lap and not (on_stand and wheels_free):
+        distance = front_range(scan, p['laser_yaw_rad'], p['front_half_angle_rad'])
+        if distance is None or not math.isfinite(distance):
+            return 'invalid_front_range'
+        if (footprint_blocked(scan, p['laser_yaw_rad']) if on_stand
+                else distance < p['clearance_m']):
+            return 'obstacle'
+    return '' if lap else odom_error(now_ns, odom, p)
 
 
 def rover_error(status):

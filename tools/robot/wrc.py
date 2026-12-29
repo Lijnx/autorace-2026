@@ -1,7 +1,7 @@
 """USB setup for the low-speed stand. No arm, mode or movement commands.
 
 Adapted from Eugen2255/autorace-team (b039cb1), evidence/2026-12-24-bench/
-set_params.py. Only the eight wheel settings may be changed.
+set_params.py. The lap throttle limit is a separate, reversible operation.
 """
 import argparse
 from datetime import datetime, timezone
@@ -35,7 +35,7 @@ def ensure_idle(link):
         raise RuntimeError('Требуется Hold/Disarmed')
 
 
-def snapshot(link, domain):
+def snapshot(link, domain, *, allow_lap=False):
     firmware = link.connect()
     ensure_idle(link)
     if firmware != 'fb773567':
@@ -44,10 +44,33 @@ def snapshot(link, domain):
     params = {name: link.param(name).param_value
               for name in {**expected, **WHEEL, 'STAT_BOOTCNT': 0}}
     ensure_idle(link)
+    if allow_lap and params.get('MOT_THR_MAX') == CONFIG['track_profile']['MOT_THR_MAX']:
+        expected.update(CONFIG['track_profile'])
     errors = different(params, {k: v for k, v in expected.items() if k not in FACTORY})
     if errors:
         raise RuntimeError(f'Проверьте домен, привод и энкодеры: {errors}')
     return dict(firmware=firmware, state=link.state(), parameters=params)
+
+
+def throttle(link, params, lap):
+    """Only allow the transition 40 <-> 65 on the verified I=30 WRC profile."""
+    key = 'MOT_THR_MAX'
+    source, target = (40, 65) if lap else (65, 40)
+    if CONFIG['track_profile'] != {key: 65} or different(params, {**PREVIOUS, key: source}):
+        raise RuntimeError('Проверьте WRC и исходный MOT_THR_MAX')
+    before = link.param(key)
+    boot = link.param('STAT_BOOTCNT').param_value
+    link.wait('HEARTBEAT', 2)
+    link.wait('SYS_STATUS', 2)
+    ensure_idle(link)
+    if (not link.state()['safety_blocks'] or before.param_value != source
+            or params['STAT_BOOTCNT'] != boot):
+        raise RuntimeError('Нужны заблокированная Safety и та же загрузка Pixhawk')
+    link.mav.param_set_send(*link.target, key.encode(), target, before.param_type)
+    link.wait('PARAM_VALUE', 2, lambda m: m.param_id == key)
+    if link.param(key).param_value != target:
+        raise RuntimeError('MOT_THR_MAX не подтверждён')
+    return {key: target}
 
 
 def change(link, current, desired):
@@ -82,26 +105,34 @@ def change(link, current, desired):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['inspect', 'apply', 'retune', 'restore'])
+    parser.add_argument('action', choices=['inspect', 'apply', 'retune', 'restore', 'lap', 'bench'])
+    parser.add_argument('--drive-power-off', action='store_true',
+                        help='оператор подтвердил снятие питания привода')
     parser.add_argument('--port', required=True)
     parser.add_argument('--domain', required=True, type=int)
     parser.add_argument('--backup', type=Path)
     args = parser.parse_args()
+    limit = args.action in ('lap', 'bench')
+    if limit != args.drive_power_off:
+        parser.error('Для lap/bench подтвердите снятие питания привода: --drive-power-off')
     if (args.action == 'restore') != bool(args.backup):
         parser.error('Только restore требует --backup <снимок до apply>')
     directory = ROOT/'local/pixhawk/wrc'
     directory.mkdir(exist_ok=True, parents=True)
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
     with Link(args.port) as link:
-        snap = snapshot(link, args.domain)
+        snap = snapshot(link, args.domain, allow_lap=limit or args.action == 'inspect')
         path = directory/f'{stamp}-{args.action}-before.json'
         with path.open('x') as output:
             json.dump(snap, output, indent=2, allow_nan=False)
         params = snap['parameters']
-        print(path, snap['state'], {k: params[k] for k in WHEEL}, flush=True)
+        print(path, snap['state'], {k: params[k] for k in (*WHEEL, 'MOT_THR_MAX', 'STAT_BOOTCNT')},
+              flush=True)
         if args.action == 'inspect':
             return
-        if args.action == 'restore':
+        if limit:
+            desired = throttle(link, params, args.action == 'lap')
+        elif args.action == 'restore':
             saved = json.loads(args.backup.read_text())
             desired = next((profile for profile in (FACTORY, PREVIOUS)
                             if not different(saved['parameters'], {**CONFIG['profile'],
@@ -113,8 +144,9 @@ def main():
             if different(params, PREVIOUS if args.action == 'retune' else FACTORY):
                 raise RuntimeError('Требуется исходный профиль; сверьте снимок перед повтором')
             desired = WHEEL
-        change(link, params.copy(), desired)
-        after = snapshot(link, args.domain)
+        if not limit:
+            change(link, params.copy(), desired)
+        after = snapshot(link, args.domain, allow_lap=limit)
         (directory/f'{stamp}-{args.action}-after.json').write_text(json.dumps(after, indent=2))
         errors = different(after['parameters'], {**params, **desired})
         if errors:

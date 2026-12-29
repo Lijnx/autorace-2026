@@ -6,6 +6,8 @@
 
 ## Запуск по частям
 
+Для [круга без парковки](track.md#gazebo) добавьте `race:=true` к запуску `robocar_lane`, для круга с парковкой — `race:=true parking:=true`. Понадобятся светофор и управление шлагбаумом из второго терминала.
+
 После сборки в каждом новом терминале из корня workspace:
 
 ```bash
@@ -52,6 +54,14 @@ ros2 run referee_console sim_track_control layout --random --seed 42
 ```bash
 bash tools/docker/wsl-gpu.sh headless:=true drive:=true
 ```
+
+Для [круга со светофором](track.md#gazebo) по SSH в WSLg сначала проверьте `ls /tmp/.X11-unix/`. Если доступен `X0`, а `DISPLAY` пуст, задайте его только на запуск:
+
+```bash
+DISPLAY=:0 bash tools/docker/wsl-gpu.sh headless:=true race:=true drive:=true
+```
+
+Для переключения светофора и стрелы подключитесь вторым SSH-сеансом к той же машине. В контейнере выполните `source /opt/ros/lyrical/setup.bash` и `source /ws/install/setup.bash`. Сверяйте рендерер по `GL_RENDERER` из журнала Ogre.
 
 Во втором терминале можно проверить фактический рендерер и войти в контейнер:
 

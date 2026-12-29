@@ -1,0 +1,12 @@
+FROM autorace-robot:lap
+USER root
+COPY local/rknn_api.h /tmp/rknn_api.h
+COPY local/librknnrt.so /usr/local/lib/librknnrt.so
+COPY tools/robot/rknn_bridge.cpp /tmp/rknn_bridge.cpp
+RUN test "$(uname -m)" = aarch64 && \
+    echo '2d4160cd868efd7b83a72587e411c16d6972da5876e067bd73665cea778ce666  /tmp/rknn_api.h' | sha256sum -c - && \
+    echo '4b6cc575bedf8952b13db4b1190fa3b3d2ac213f00be774ff6ccd19d651970c0  /usr/local/lib/librknnrt.so' | sha256sum -c - && \
+    g++ -std=c++17 -O2 -shared -fPIC /tmp/rknn_bridge.cpp -L/usr/local/lib -lrknnrt \
+      -Wl,-z,defs -o /usr/local/lib/libautorace_rknn.so && ldconfig && \
+    python3 -c "import ctypes; ctypes.CDLL('libautorace_rknn.so')"
+USER 1000:1000

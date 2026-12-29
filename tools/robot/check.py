@@ -25,6 +25,10 @@ def main():
         topics.update({'/camera/image_raw': Image, '/camera/camera_info': CameraInfo})
     if Path('/dev/ttyS0').exists():
         topics['/scan'] = LaserScan
+    detector = os.environ.get('ROBOCAR_DETECTOR')
+    if detector:
+        from vision_msgs.msg import Detection2DArray
+        topics['/perception/detections'] = Detection2DArray
 
     stamps = {name: [] for name in topics}
     last = {}
@@ -43,7 +47,7 @@ def main():
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         rclpy.spin_once(node, timeout_sec=0.1)
-        for topic in ('/cmd_vel', '/ap/cmd_vel'):
+        for topic in ('/cmd_vel', '/ap/cmd_vel', '/state_machine/cmd_vel_raw'):
             if node.count_publishers(topic):
                 raise SystemExit(f'Unexpected command publisher: {topic}')
 
@@ -71,7 +75,10 @@ def main():
         print(f'{name}: {len(times)} messages, {hz:.2f} Hz, max gap {gap:.3f} s, '
               f'last age {age:.3f} s')
         msg = last[name]
-        if isinstance(msg, Image):
+        if name == '/perception/detections':
+            print(f'  {detector}: {[d.id for d in msg.detections]}')
+            ok &= (node.count_publishers(name) == 1 and gap <= .45 and 0 <= age <= .45)
+        elif isinstance(msg, Image):
             print(f'  {msg.width}x{msg.height} {msg.encoding}')
             ok &= (msg.width, msg.height, msg.encoding) == (640, 480, 'bgr8')
         elif isinstance(msg, CameraInfo):

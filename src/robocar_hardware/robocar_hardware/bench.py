@@ -1,5 +1,7 @@
 """Operator commands. Only an explicit single-boot WRC trial may arm."""
 import argparse
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import fcntl
 import math
@@ -28,7 +30,7 @@ import yaml
 from .guard import (age, camera_error, footprint_blocked, footprint_hit, profile_errors, rover_error,
                     sensor_error, turn_clearance, valid_limits)
 from .meter import RestCheck, StraightRun, TARGETS, TRIALS, legs, stationary
-from .odometry import sample
+from .odometry import ekf_failure, sample
 
 
 def ns(stamp):
@@ -38,7 +40,7 @@ def ns(stamp):
 def check_boot(directory, expected_boot, actual_boot):
     if (type(expected_boot) is not int or expected_boot <= 0
             or type(actual_boot) not in (int, float) or actual_boot != expected_boot):
-        raise RuntimeError(f'Проверьте STAT_BOOTCNT: DDS={actual_boot}, USB={expected_boot}')
+        raise RuntimeError(f'Проверьте STAT_BOOTCNT: DDS={actual_boot}, ожидалось {expected_boot}')
     if (directory / f'boot-{expected_boot}.once').exists():
         raise RuntimeError(f'Повторный Arm запрещён: загрузка {expected_boot}')
 
@@ -58,6 +60,16 @@ def reserve_wheel_test(directory, expected_boot, actual_boot):
         os.close(fd)
 
 
+@contextmanager
+def exclusive():
+    with open('/tmp/bench-forward.lock', 'a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError('Другой тест уже запущен') from exc
+        yield
+
+
 class Bench(Node):
     def __init__(self, camera=False):
         super().__init__('bench_operator')
@@ -66,6 +78,7 @@ class Bench(Node):
         self.domain = self.context.get_domain_id()
         self.clock_ap = APClock()
         self.last = {}
+        self.ap_poses = deque(maxlen=3)
         self.received = {}
         self.scan_times = []
         self.camera_times = []
@@ -76,7 +89,10 @@ class Bench(Node):
         self.clock_jump = False
         self.rest = None
         self.rest_error = None
+        self.wait_perception = False
         self.turning = 0
+        self.track = None
+        self.watch_track_arm = False
         self.pause_mode = None
         if camera:
             self.create_subscription(Image, '/camera/image_raw',
@@ -95,18 +111,33 @@ class Bench(Node):
         return self.get_clock().now().nanoseconds
 
     def observe(self, topic, msg):
+        if (self.track is not None and topic == '/camera/image_raw'
+                and len(msg.data) != msg.step * msg.height):
+            # Keep the original timestamp of the last complete frame.
+            return
         self.last[topic] = msg
         self.received[topic] = time.monotonic()
         if topic == '/ap/time':
             self.clock_jump |= self.clock_ap.observe(ns(msg), self.now(), self.received[topic])
+        elif topic == '/ap/pose/filtered':
+            position = msg.pose.position
+            self.ap_poses.append((ns(msg.header.stamp), position.x, position.y))
+        elif topic == '/ap/status' and self.watch_track_arm:
+            # A brief Safety or Disarm event can arrive during an RPC, before
+            # the next motion tick. Never let a later good status erase it.
+            if not msg.armed or not msg.flying or msg.failsafe or msg.vehicle_type != 1:
+                self.track.emergency = True
         elif topic == '/scan':
             self.scan_times.append(ns(msg.header.stamp))
         elif topic == '/camera/image_raw':
             self.camera_times.append(ns(msg.header.stamp))
         elif topic == '/odom' and self.coast is not None:
             self.coast.append(msg)
-        elif topic == '/ap/cmd_vel' and (msg.twist.linear.x > 0 or msg.twist.angular.z != 0):
-            self.forwarded = True
+        elif topic == '/ap/cmd_vel':
+            reverse = (self.track is not None and self.track.scan_config.get('parking')
+                       and msg.twist.linear.x < 0)
+            if msg.twist.linear.x > 0 or msg.twist.angular.z != 0 or reverse:
+                self.forwarded = True
         if self.rest is not None and not self.rest_error:
             # Latch transient faults even during mode, PreArm and Arm RPCs.
             try:
@@ -119,7 +150,9 @@ class Bench(Node):
                 elif topic == '/ap/twist/filtered':
                     v = msg.twist
                     if not (math.hypot(v.linear.x, v.linear.y) < .02 and abs(v.angular.z) < .04):
-                        raise RuntimeError('ap_not_stationary')
+                        raise RuntimeError(
+                            f'ap_not_stationary: vx={v.linear.x:.4f}, vy={v.linear.y:.4f} м/с, '
+                            f'wz={v.angular.z:.4f} рад/с')
                 elif topic in ('/scan', '/camera/image_raw', '/ap/cmd_vel'):
                     self.floor_at_rest()
             except (RuntimeError, ValueError) as exc:
@@ -134,6 +167,22 @@ class Bench(Node):
             rclpy.spin_once(self, timeout_sec=min(remaining, 0.05))
         return True
 
+    def reserve_attempt(self, directory, expected, actual, check_hold):
+        # fsync can take seconds while MCAP is being written. Only the disk
+        # operation runs in the worker; ROS callbacks stay on the bench thread.
+        start = time.monotonic()
+        with ThreadPoolExecutor(max_workers=1) as writer:
+            saved = writer.submit(reserve_wheel_test, directory, expected, actual)
+            while not saved.done():
+                check_hold()
+                rclpy.spin_once(self, timeout_sec=.02)
+            saved.result()
+        elapsed = time.monotonic() - start
+        print(f'Попытка №{expected} сохранена за {elapsed:.3f} с.', flush=True)
+        if elapsed > 5.:
+            raise RuntimeError('Запись попытки заняла больше 5 с, старт отменён')
+        check_hold()
+
     def request(self, client, req):
         if not self.wait(1.0, client.service_is_ready):
             raise RuntimeError(f'{client.srv_name} недоступен')
@@ -145,8 +194,10 @@ class Bench(Node):
             raise RuntimeError(response.message)
         return response
 
-    def read_profile(self, extra=False, require_wrc=False, floor=False):
+    def read_profile(self, extra=False, require_wrc=False, floor=False, *, lap=False):
         profile = self.cfg['profile'].copy()
+        if self.track is not None or lap:
+            profile.update(self.cfg['track_profile'])
         keys = ['DDS_DOMAIN_ID', *profile]
         if extra:
             keys.extend(['DDS_ENABLE', 'SERIAL1_PROTOCOL', 'SERIAL1_BAUD', 'BRD_SER1_RTSCTS',
@@ -166,6 +217,9 @@ class Bench(Node):
                         print(f'{name}: {values[name]}')
 
         read(keys)
+        if extra and values.get('MOT_THR_MAX') == self.cfg['track_profile']['MOT_THR_MAX']:
+            profile.update(self.cfg['track_profile'])
+            print('Профиль трассы. Перед стендовыми тестами верните MOT_THR_MAX=40.')
         if require_wrc or floor or (extra and values.get('WRC_ENABLE') == 1):
             profile.update(self.cfg['wheel_checks'])
             profile.update(self.cfg['wheel_profile'])
@@ -198,7 +252,19 @@ class Bench(Node):
             r, a = closest
             info = ('ближе минимальной дальности' if r == -math.inf else
                     f'{r*100:.1f} см от лидара, {math.degrees(a):+.1f}° (влево плюс)')
-        print(f'Сектор ±{math.degrees(half):.1f}°, порог {self.cfg["clearance_m"]*100:.0f} см: {info}')
+        print(f'Сектор ±{math.degrees(half):.1f}°: {info} (порог 60 см только для стенда)')
+
+    def estimator_failure(self):
+        twist = self.last.get('/ap/twist/filtered')
+        if twist is None or not self.ap_poses:
+            return ''
+        if abs(ns(twist.header.stamp)-self.ap_poses[-1][0]) > 150_000_000:
+            return ''
+        for topic in ('/ap/pose/filtered', '/ap/twist/filtered'):
+            if time.monotonic()-self.received[topic] > .35:
+                return ''
+        v = twist.twist.linear
+        return ekf_failure(self.ap_poses, math.hypot(v.x, v.y))
 
     def status(self, params):
         self.wait(3.0)
@@ -216,6 +282,8 @@ class Bench(Node):
                 else:
                     info = f'{msg.header.frame_id}, возраст {age(self.now(), msg):.3f} с'
             print(f'{topic}: {info}')
+        if problem := self.estimator_failure():
+            print(problem)
         if len(self.scan_times) >= 2 and self.scan_times[-1] > self.scan_times[0]:
             rate = (len(self.scan_times)-1)*1e9 / (self.scan_times[-1]-self.scan_times[0])
             print(f'C1: {rate:.2f} Гц')
@@ -264,7 +332,7 @@ class Bench(Node):
         self.request(self.control, SetBool.Request(data=False))
         # After an external Disarm the runtime relinquishes control without
         # requesting Hold. wheel_test's finally selects and verifies Hold.
-        if self.wheels_free:
+        if self.wheels_free or self.watch_track_arm:
             status = self.fresh_status()
             if status is not None and not status.armed:
                 return
@@ -276,7 +344,8 @@ class Bench(Node):
             raise RuntimeError('Нет свежих /ap/status и /ap/time')
         error = rover_error(status) or sensor_error(self.now(), self.last.get('/scan'),
                                                    self.last.get('/odom'), self.cfg,
-                                                   on_stand=self.on_stand, wheels_free=self.wheels_free)
+                                                   on_stand=self.on_stand, wheels_free=self.wheels_free,
+                                                   lap=self.track is not None)
         if error:
             raise RuntimeError(error)
         if self.wheels_free:
@@ -312,42 +381,64 @@ class Bench(Node):
         self.wrc_test('test-wheels', expected_boot, directory, steady=steady, watchdog=watchdog)
 
     def floor_at_rest(self):
+        pending = self.floor_sensors()
+        if pending == 'stale_odom':
+            return pending
+        if not stationary(self.row(self.last['/odom'])):
+            raise RuntimeError('not_stationary')
+        return pending
+
+    def floor_sensors(self):
         if self.rest_error:
             raise RuntimeError(self.rest_error)
         if '/ap/cmd_vel' in self.last:
             raise RuntimeError('До старта получены команды')
-        error = sensor_error(self.now(), self.last.get('/scan'), self.last.get('/odom'), self.cfg)
-        if error:
+        error = sensor_error(self.now(), self.last.get('/scan'), self.last.get('/odom'), self.cfg,
+                             lap=self.track is not None)
+        waiting = self.wait_perception and self.track is not None
+        if error and not (waiting and error == 'stale_scan'):
+            if error == 'stale_odom' and waiting:
+                problem = self.estimator_failure()
+                if problem:
+                    raise RuntimeError(problem)
+                if self.pause_mode == (4,):
+                    return error
+                raise RuntimeError('stale_odom: нет свежей /odom. Проверьте robot status. '
+                                   'При Discontinuous AP pose повторите подготовку после robot shutdown.')
             if error == 'obstacle':
                 self.report_sector(self.last['/scan'])
             raise RuntimeError(error)
-        self.floor_checks()
+        camera = self.floor_checks(waiting=waiting)
         twist = self.last.get('/ap/twist/filtered')
         if (twist is None or self.clock_ap.problem(ns(twist.header.stamp), self.now(),
                                                     time.monotonic(), max_age=.35)):
             raise RuntimeError('stale_ap_twist')
-        if not stationary(self.row(self.last['/odom'])):
-            raise RuntimeError('not_stationary')
+        return error or camera
 
-    def resume(self, publisher, select_mode):
+    def resume(self, publisher, select_mode, *, ready=None, timeout=None):
         """Only after a completed leg and a confirmed zero, never after a fault."""
-        self.rest = RestCheck(self.cfg)
+        self.rest = RestCheck(self.cfg, resume_lap=self.track is not None)
         self.pause_mode = (4,)
-        print(f'Проверка неподвижности в Hold/Armed: {self.rest.duration:.1f} с.', flush=True)
-        deadline = time.monotonic() + self.rest.duration + 1.
+        self.wait_perception = self.track is not None
+        print(f'Проверка неподвижности в Hold/Armed: {self.rest.duration:.2f} с.', flush=True)
+        deadline = time.monotonic() + (timeout or self.rest.duration + 1.)
         while True:
-            self.floor_at_rest()
+            pending = self.floor_at_rest()
             status = self.fresh_status()
             if (status is None or status.mode != 4 or status.vehicle_type != 1
                     or not status.armed or not status.flying or status.failsafe):
                 raise RuntimeError('hold_lost')
             self.floor_graph()
             self.check_graph(publisher)
-            if self.rest.ready():
+            if (not pending and self.rest.ready() and (ready is None or ready())
+                    and (self.track is None or self.track.clear(self))):
                 break
+            if self.track is not None and self.track.emergency:
+                raise RuntimeError('emergency_stop')
             if time.monotonic() >= deadline:
                 raise RuntimeError('hold_timeout')
             rclpy.spin_once(self, timeout_sec=.05)
+        self.wait_perception = False
         print(f'Покой в Hold подтверждён: {self.rest.count} отсчётов.', flush=True)
         self.pause_mode = (4, 15)
         select_mode(15)
@@ -364,8 +455,17 @@ class Bench(Node):
         self.floor_at_rest()
 
     def wrc_test(self, action, expected_boot, directory=Path('/wrc-attempts'), *,
-                 steady=False, watchdog=False):
-        floor = action in (*TARGETS, *TRIALS, 'check-floor')
+                 steady=False, watchdog=False, track=None, prepared=False):
+        if prepared and action != 'test-track':
+            raise ValueError('Подготовка действительна только для круга')
+        if (track is not None) != (action in ('test-start', 'test-track')):
+            raise ValueError('Для заезда нужен аппаратный контроллер трассы')
+        floor = action in (*TARGETS, *TRIALS, 'check-floor') or track is not None
+        self.track = track
+        self.wait_perception = track is not None
+        if track is not None:
+            self.cfg['scan_timeout_s'] = .40
+            self.cfg['meter']['camera_timeout_s'] = .40
         if (not floor and action != 'test-wheels') or (floor and (steady or watchdog)):
             raise ValueError('Недопустимый сценарий WRC')
         runs = legs(self.cfg, action) if action in (*TARGETS, *TRIALS) else []
@@ -390,12 +490,13 @@ class Bench(Node):
 
         def before_arm(expected_mode):
             if not idle(expected_mode):
+                if self.fresh_status() is None:
+                    raise RuntimeError('До Arm нет свежих /ap/status или /ap/time')
                 raise RuntimeError(f'Ожидается Disarmed, режим {expected_mode}, без failsafe')
             self.check_graph()
             if floor:
                 self.floor_graph()
-                self.floor_at_rest()
-                return
+                return self.floor_at_rest()
             for topic in ('/odom', '/scan', '/ap/status', '/ap/time'):
                 if self.count_publishers(topic) != 1:
                     raise RuntimeError(f'Нужен один издатель {topic}')
@@ -411,14 +512,21 @@ class Bench(Node):
         params = self.read_profile(require_wrc=True, floor=floor)
         check_boot(directory, expected_boot, params.get('STAT_BOOTCNT'))
         if floor:
-            self.rest = RestCheck(self.cfg)
+            aligned = prepared and track.aligned
+            self.rest = RestCheck(self.cfg, resume_lap=aligned)
+            if prepared and not aligned:
+                # After carrying the rover, check the fresh odom stream and AP
+                # velocities together, before reserving this boot or arming.
+                self.rest.duration = max(self.rest.duration, 5.)
+                print('Проверка покоя после переноса: 5 с.', flush=True)
             if not self.wait(self.rest.duration + 1, lambda: self.rest_error or self.rest.ready()):
                 raise RuntimeError('Недостаточная частота одометрии в покое')
             before_arm(4)
-            if len(set(self.camera_times)) < 3 or len(set(self.scan_times)) < 3:
+            if track is None and (len(set(self.camera_times)) < 3 or len(set(self.scan_times)) < 3):
                 raise RuntimeError('Недостаточно кадров или сканов')
             print(f'Покой: {self.rest.count} отсчётов, WRC, загрузка {expected_boot}.')
-            self.report_sector(self.last['/scan'])
+            if track is None:
+                self.report_sector(self.last['/scan'])
             if action == 'check-floor':
                 self.rest = None
                 print('Проверка без Arm завершена, Hold/Disarmed.')
@@ -426,8 +534,30 @@ class Bench(Node):
         arm = self.create_client(ArmMotors, '/ap/arm_motors')
         mode = self.create_client(ModeSwitch, '/ap/mode_switch')
         prearm = self.create_client(Trigger, '/ap/prearm_check')
-        reserve_wheel_test(directory, expected_boot, params.get('STAT_BOOTCNT'))
-        before_arm(4)
+        if track is not None:
+            # Like autorace-team lap_node, follow the current pose while waiting
+            # in Hold. Freeze the latest pose again for the Arm transition.
+            self.rest.waiting_light = True
+            track.wait_green(self, lambda: before_arm(4))
+            self.rest.waiting_light = False
+            self.wait_perception = False
+            if prepared:
+                # The light can stay red for minutes. Re-read the counter before
+                # committing the attempt; never follow a reboot to a new number.
+                boot = self.request(self.params, GetParameters.Request(names=['STAT_BOOTCNT']))
+                if len(boot.values) != 1:
+                    raise RuntimeError('Нет STAT_BOOTCNT')
+                check_boot(directory, expected_boot, parameter_value_to_python(boot.values[0]))
+                before_arm(4)
+                track.confirm_green(self)
+            if not track.clear(self):
+                raise RuntimeError('start_blocked')
+        self.reserve_attempt(directory, expected_boot, params.get('STAT_BOOTCNT'),
+                             lambda: before_arm(4))
+        if track is not None:
+            track.confirm_green(self)
+            if not track.clear(self):
+                raise RuntimeError('start_blocked')
         attempted = confirmed = False
         try:
             select_mode(15)
@@ -435,6 +565,10 @@ class Bench(Node):
                 raise RuntimeError('Нет подтверждения Guided')
             self.request(prearm, Trigger.Request())
             before_arm(15)
+            if track is not None:
+                track.confirm_green(self)
+                if not track.clear(self):
+                    raise RuntimeError('start_blocked')
             attempted = True
             if not self.request(arm, ArmMotors.Request(arm=True)).result:
                 raise RuntimeError('Arm отклонён')
@@ -442,6 +576,7 @@ class Bench(Node):
                              and not rover_error(s)):
                 raise RuntimeError('Arm или Safety не подтверждены')
             confirmed = True
+            self.watch_track_arm = track is not None
             self.check_inputs()
             self.request(self.ready, Trigger.Request())
             publisher = self.create_publisher(TwistStamped, '/cmd_vel', 1)
@@ -451,6 +586,8 @@ class Bench(Node):
             if floor:
                 self.floor_graph()
                 self.floor_at_rest()
+                if track is not None:
+                    track.drive(self, publisher, select_mode, action)
                 for index, run in enumerate(runs):
                     self.turning = run.direction
                     if index:
@@ -480,6 +617,7 @@ class Bench(Node):
                     self.check_graph(publisher)
                     rclpy.spin_once(self, timeout_sec=min(remaining, .05))
         finally:
+            self.watch_track_arm = False
             self.rest = None
             self.pause_mode = None
             disarm_rejected = False
@@ -502,16 +640,17 @@ class Bench(Node):
         print('Проезд завершён. Сверьте путь и выбег рулеткой.' if floor else
               'Импульс завершён. Сверьте оба энкодера по USB.')
 
-    def floor_checks(self):
+    def floor_checks(self, *, waiting=False):
         error = camera_error(self.now(), self.last.get('/camera/image_raw'), self.cfg)
-        if error:
+        if error and not (waiting and error == 'stale_camera'):
             raise RuntimeError(error)
-        if footprint_blocked(self.last['/scan'], self.cfg['laser_yaw_rad']):
+        if self.track is None and footprint_blocked(self.last['/scan'], self.cfg['laser_yaw_rad']):
             raise RuntimeError('obstacle_near_body')
         if self.turning:
             error = turn_clearance(self.last['/scan'], self.cfg)
             if error:
                 raise RuntimeError(error)
+        return error
 
     def floor_graph(self):
         for topic in ('/odom', '/scan', '/camera/image_raw', '/ap/status', '/ap/time',
@@ -681,8 +820,9 @@ class Bench(Node):
 
 def main():
     parser = argparse.ArgumentParser()
+    track_actions = ('test-start', 'test-track')
     parser.add_argument('action', choices=['status', 'stop', 'shutdown', 'check-floor', 'test-forward',
-                                           'test-wheels', *TARGETS, *TRIALS])
+                                           'test-wheels', *TARGETS, *TRIALS, *track_actions])
     parser.add_argument('--params', action='store_true')
     parser.add_argument('--domain', type=int)
     parser.add_argument('--boot', type=int)
@@ -692,12 +832,12 @@ def main():
     args = parser.parse_args()
     if (args.steady or args.watchdog) and args.action != 'test-wheels':
         parser.error('--steady и --watchdog только для test-wheels')
-    if args.action in ('test-wheels', 'check-floor', *TRIALS) and args.boot is None:
+    if args.action in ('test-wheels', 'check-floor', *TRIALS, *track_actions) and args.boot is None:
         parser.error('Требуется --boot <STAT_BOOTCNT по USB>')
-    if args.boot is not None and args.action not in ('test-wheels', 'check-floor', *TARGETS, *TRIALS):
+    if args.boot is not None and args.action not in ('test-wheels', 'check-floor', *TARGETS, *TRIALS, *track_actions):
         parser.error('--boot только для WRC')
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
-    node = Bench(camera=args.action in ('status', 'check-floor', *TARGETS, *TRIALS))
+    node = Bench(camera=args.action in ('status', 'check-floor', *TARGETS, *TRIALS, *track_actions))
     try:
         if args.action == 'status':
             node.status(args.params)
@@ -727,16 +867,22 @@ def main():
             if args.action in (*TARGETS, *TRIALS) and args.boot is not None:
                 prompt += f' WRC: Guided, Arm и Disarm автоматически. Загрузка {args.boot}.'
                 token += f' {args.boot}'
+            if args.action in track_actions:
+                route = 'до зоны торможения' if args.action == 'test-start' else 'полный круг без парковки'
+                prompt = (f'ПРОЕЗД ПО ПОЛУ: {route}. До 0,30 м/с. Arm по зелёному, Hold, Disarm автоматически. '
+                          'После краткого сбоя датчика движение может возобновиться автоматически. '
+                          'Согласованы трасса и загрузка, USB снят, оператор у выключателя.')
+                token += f' {args.boot}'
             if args.action != 'check-floor' and (
                     not sys.stdin.isatty() or input(f'{prompt} Введите {token}: ') != token):
                 raise RuntimeError('Отменено')
-            with open('/tmp/bench-forward.lock', 'a') as lock:
-                try:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError as exc:
-                    raise RuntimeError('Другой тест уже запущен') from exc
+            with exclusive():
                 if args.action == 'test-wheels':
                     node.wheel_test(args.boot, steady=args.steady, watchdog=args.watchdog)
+                elif args.action in track_actions:
+                    from .track import perception
+                    with perception(node) as track:
+                        node.wrc_test(args.action, args.boot, track=track)
                 elif args.boot is not None:
                     node.wrc_test(args.action, args.boot)
                 else:

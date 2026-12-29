@@ -1,0 +1,4 @@
+**
+!local/rknn_api.h
+!local/librknnrt.so
+!tools/robot/rknn_bridge.cpp

@@ -1,0 +1,36 @@
+lane_follower:
+  ros__parameters:
+    # Eugen2255/autorace-team 97c1b6d, robocar_real.yaml. Intrinsics and
+    # extrinsics still come from our CameraInfo and local/lane.local.yaml.
+    # Nose 10 cm before the near edge of the chequered strip.
+    start_behind_m: 0.20
+    stand_s: 10.0
+    stand_timeout_s: 420.0
+    lane_recovery_s: 1.5
+    lane_recovery_speed: 0.10
+    # Match inner tape edges in odometry coordinates after the slalom.
+    edge_memory_m: 0.32
+    edge_spacing_m: 0.015
+    edge_baseline_m: 0.055
+    edge_tolerance_m: 0.05
+    finish_white_range_m: 0.50  # white steering tape only, measured from the axle
+    start_white_min: 180
+    # Resolve competing white marks near speed bumps in the ground projection.
+    paired_lane_width_m: [0.38, 1.04]
+    pair_overlap_m: 0.05
+    # Real boxes are placed by hand. Distances between front faces, metres.
+    measure_roadworks: true
+    block_gap_min_m: 0.38
+    block_gap_max_m: 0.72
+    block_entry_m: 0.44
+    block_depth_m: 0.125
+    gap_share: 0.90
+    # C1 Standard: positive ranges below 50 mm count as missing rays.
+    filter_c1_outliers: true
+    # Narrow camera: give the C1 precedence after a stationary survey.
+    parking_lidar_s: 0.5
+    yellow_low: [10, 58, 60]
+    yellow_high: [30, 255, 255]
+    white_low: [0, 0, 60]
+    white_high: [179, 50, 255]
+    tape_brightness_share: 0.70

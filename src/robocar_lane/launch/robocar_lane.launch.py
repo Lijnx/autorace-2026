@@ -31,9 +31,32 @@ def setup(context):
                 'gz_args': gz_args + 'autorace_2026.sdf',
             }.items(),
         ))
+    race = arg('race') == 'true'
+    parking = arg('parking') == 'true'
+    if parking and not race:
+        raise ValueError('parking:=true requires race:=true')
+    profiles = []
+    if race:
+        profiles.append(os.path.join(get_package_share_directory('robocar_lane'),
+                                     'config', 'race.yaml'))
+        clock = {'use_sim_time': arg('use_sim_time') == 'true'}
+        profile = 'simulation' if clock['use_sim_time'] else 'robot'
+        if profile == 'robot':
+            profiles.append(os.path.join(get_package_share_directory('robocar_lane'),
+                                         'config', 'race_robot.yaml'))
+        detector = os.path.join(get_package_share_directory('object_detection'),
+                                'config', f'detector_{profile}.yaml')
+        actions.extend([
+            Node(package='object_detection', executable='detector_node', output='screen',
+                 parameters=[detector, clock, {'backend': arg('backend')}]),
+            Node(package='motion_control', executable='motion_control_node', output='screen',
+                 parameters=[clock, {'drive': arg('drive') == 'true', 'parking': parking}]),
+        ])
     actions.append(Node(
         package='robocar_lane', executable='lane_follower', output='screen',
-        parameters=[arg('params_file'), {
+        parameters=[arg('params_file'), *profiles, {
+            'race': race,
+            'parking': parking,
             'use_sim_time': ParameterValue(LaunchConfiguration('use_sim_time'), value_type=bool),
             'drive': ParameterValue(LaunchConfiguration('drive'), value_type=bool),
         }],
@@ -46,8 +69,10 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument(name, default_value=value, choices=['true', 'false'])
         for name, value in [('start_sim', 'true'), ('headless', 'false'),
-                            ('use_sim_time', 'true'), ('drive', 'false')]
+                            ('use_sim_time', 'true'), ('drive', 'false'), ('race', 'false'),
+                            ('parking', 'false')]
     ] + [
         DeclareLaunchArgument('params_file', default_value=config),
+        DeclareLaunchArgument('backend', default_value='opencv', choices=['opencv', 'hybrid']),
         OpaqueFunction(function=setup),
     ])

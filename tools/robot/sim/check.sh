@@ -24,7 +24,7 @@ bb7a38f9992c7f70a321cc38b2c8baa0bca9e5469823ee7e893dad3df4836ad9  runtime.zip" |
     mkdir src
     tar xf /deps/ardupilot.tar -C src --strip-components=2 Tools/ros2/ardupilot_msgs
     python3 -m zipfile -e /deps/runtime.zip src
-    cp -r /source/robocar_lane /source/robocar_hardware src/
+    cp -r /source/{robocar_lane,robocar_hardware,lane_vision,lidar_perception,mission_handlers,motion_control,object_detection} src/
     rm src/robocar_hardware/COLCON_IGNORE
     colcon build --symlink-install --base-paths src /source/simulation --packages-up-to robocar_hardware
     source install/setup.bash

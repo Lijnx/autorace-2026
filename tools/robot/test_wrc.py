@@ -8,7 +8,7 @@ import pytest
 
 from usb import mav
 from wheel_watch import PulseGuard, check_imus, check_outputs, check_pulse, record, summarize
-from wrc import change, different, CONFIG, FACTORY, PREVIOUS, WHEEL
+from wrc import change, different, CONFIG, FACTORY, PREVIOUS, WHEEL, throttle
 
 
 class Fake:
@@ -45,6 +45,23 @@ def test_enable_last_disable_first():
     link.writes.clear()
     change(link, current, FACTORY)
     assert link.values == FACTORY and link.writes[0] == 'WRC_ENABLE'
+
+
+def test_lap_limit_only_with_safety_and_known_profile():
+    link = Fake()
+    link.values = dict(PREVIOUS, STAT_BOOTCNT=100, MOT_THR_MAX=40)
+    for blocked, armed in ((False, False), (True, True)):
+        link.blocked, link.armed = blocked, armed
+        with pytest.raises(RuntimeError):
+            throttle(link, link.values.copy(), True)
+    link.armed = False
+    for bad in (dict(WRC_RATE_I=0.), dict(STAT_BOOTCNT=99), dict(MOT_THR_MAX=42)):
+        with pytest.raises(RuntimeError):
+            throttle(link, {**link.values, **bad}, True)
+    assert not link.writes
+    assert throttle(link, link.values.copy(), True) == {'MOT_THR_MAX': 65}
+    assert throttle(link, link.values.copy(), False) == {'MOT_THR_MAX': 40}
+    assert link.writes == ['MOT_THR_MAX']*2
 
 
 def test_dds_profile_matches_usb_restore():
