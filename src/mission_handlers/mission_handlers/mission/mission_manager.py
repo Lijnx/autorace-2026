@@ -155,7 +155,9 @@ class MissionManager:
 
     def change(self, phase):
         self.history.clear()
-        self.edges.clear()
+        # The chequered strip changes the stopping target, not the lane.
+        if (self.phase, phase) != ('finish', 'cross_line'):
+            self.edges.clear()
         if phase == 'to_gate':
             self.line_estimates.clear()
             self.line_target = self.line_limit = None
@@ -310,7 +312,8 @@ class MissionManager:
             self.green = 0
         self.image_stamp = stamp
         self.camera_fault = None
-        if self.phase in ('to_parking', 'to_gate') and self.p.get('edge_memory_m'):
+        if self.p.get('edge_memory_m') and self.phase in (
+                'to_parking', 'to_gate', 'finish', 'cross_line'):
             if self.odom_stamp is not None and abs(stamp-self.odom_stamp) <= .15:
                 self.edges.observe(self.travel, self.pose, lane, detector, self.p)
             else:

@@ -195,6 +195,43 @@ def test_white_squares_are_not_a_second_tape(detector, name):
     assert .07 < lane.error < .14
 
 
+def test_finish_bend_glare_on_boot_156(monkeypatch):
+    from mission_handlers.mission.mission_manager import MissionManager
+
+    p = PARAMS.copy()
+    for config in ('race', 'race_robot'):
+        cfg = yaml.safe_load((HERE.parent/'config'/f'{config}.yaml').read_text())
+        p.update(cfg['lane_follower']['ros__parameters'])
+    detector = LaneDetector([240., 0, 312, 0, 242., 233, 0, 0, 1], [], p)
+    race = MissionManager(p)
+    race.change('finish')
+    # Ground projections and odometry relative to the gate on boot 156.
+    for t, distance, name, pose in [
+            (14.419, 2.0152, 'finish156_tape', (1.6349, .5459, 1.8401)),
+            (14.685, 2.0543, 'finish156_bend', (1.6223, .5828, 1.9171)),
+            (14.886, 2.0828, 'finish156_glare', (1.6114, .6092, 1.9826))]:
+        road = frame(name)
+        monkeypatch.setattr(cv2, 'remap', lambda *args: road)
+        lane = detector.detect(road, finish=True)
+        assert np.array_equal(lane.road, road)
+        assert not lane.white[:76].any()
+        if name == 'finish156_glare':
+            assert lane.error is None and lane.white[:, :120].any()
+        race.odom(t, pose, .13, .30)
+        race.travel = distance
+        race.image(t, lane, detector)
+        assert .10 < lane.error < .14 and not lane.white[:, :120].any()
+    race.change('cross_line')
+    assert race.edges.samples['white']
+    lane = detector.detect(road, finish=True)
+    race.image(t+.05, lane, detector)
+    assert .10 < lane.error < .14
+    road[:] = 0
+    lane = detector.detect(road, finish=True)
+    race.image(t+.1, lane, detector)
+    assert lane.error is None
+
+
 def test_rejects_occlusion_and_wrong_way(detector):
     assert detector.detect(np.zeros_like(frame('start'))).target is None
     assert detector.detect(frame('start')[:, ::-1]).target is None

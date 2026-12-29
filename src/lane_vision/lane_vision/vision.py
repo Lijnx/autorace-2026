@@ -54,6 +54,11 @@ class LaneDetector:
     def _boundary(self, hsv, color, finish=False, least=0):
         hue, saturation, value = self.p[color + '_low']
         mask = cv2.inRange(hsv, (hue, saturation, max(value, least)), tuple(self.p[color + '_high']))
+        if finish and color == 'white' and self.p.get('finish_white_range_m'):
+            # On the last bend a distant reflection can join the outer tape.
+            # Separate them before labelling; leave the full road for the finish.
+            far = round(self.p['finish_white_range_m'] * self.SCALE)
+            mask[:max(0, self.origin[1] - far)] = 0
         # Remove transverse braking stripes and speed bumps before fitting the
         # longitudinal tapes. A tape is only 30 mm wide in the ground plane.
         wide = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((1, 27), np.uint8))

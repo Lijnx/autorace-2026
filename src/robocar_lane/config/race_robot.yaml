@@ -13,6 +13,7 @@ lane_follower:
     edge_spacing_m: 0.015
     edge_baseline_m: 0.055
     edge_tolerance_m: 0.05
+    finish_white_range_m: 0.50  # white steering tape only, measured from the axle
     start_white_min: 180
     # Resolve competing white marks near speed bumps in the ground projection.
     paired_lane_width_m: [0.38, 1.04]
