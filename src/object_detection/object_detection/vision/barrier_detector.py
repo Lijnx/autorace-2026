@@ -1,4 +1,6 @@
 """OpenCV-based barrier state detector."""
+import math
+from itertools import combinations
 
 import cv2
 import numpy as np
@@ -26,10 +28,6 @@ class BarrierDetector:
     REFERENCE_WIDTH = 1600
     REFERENCE_MIN_AREA = 40
     MIN_ASPECT_RATIO = 3.0
-    MIN_CONTOURS = 3
-
-    CLOSED_RANGE = (-35.0, 15.0)
-    OPEN_RANGE = (60.0, 105.0)
 
     def detect(self, image):
         """
@@ -60,63 +58,30 @@ class BarrierDetector:
             cv2.CHAIN_APPROX_SIMPLE,
         )
 
-        closed_candidates = []
-        open_candidates = []
-
+        stripes = []
         for contour in contours:
             if cv2.contourArea(contour) < min_area:
                 continue
 
-            rect = cv2.minAreaRect(contour)
-            (_, _), (rect_width, rect_height), angle = rect
-
-            if min(rect_width, rect_height) == 0:
+            (x, y), (a, b), angle = cv2.minAreaRect(contour)
+            if not (.20*width < x <= width-1 and 0 <= y < .62*height and min(a, b) > 0):
                 continue
-
-            aspect_ratio = (
-                max(rect_width, rect_height)
-                / min(rect_width, rect_height)
-            )
-
-            if aspect_ratio < self.MIN_ASPECT_RATIO:
+            # A stripe clipped at the top or right can look shorter.
+            if max(a, b) < 2.4*min(a, b):
                 continue
+            angle = (angle + 90*(a < b) + 60) % 180 - 60
+            stripes.append((x, y, max(a, b), min(a, b), angle, contour))
 
-            if rect_width < rect_height:
-                angle += 90
-            # minAreaRect may report -15 or 165 for the very same stripe.
-            angle = (angle + 60) % 180 - 60
-            x, y = rect[0]
-            if y > .62 * height:
-                continue
-
-            if (self.CLOSED_RANGE[0] <= angle <= self.CLOSED_RANGE[1]
-                    and .20 * width < x < .70 * width):
-                closed_candidates.append((angle, contour))
-
-            elif (self.OPEN_RANGE[0] <= angle <= self.OPEN_RANGE[1]
-                  and .50 * width < x < .90 * width and y < .35 * height):
-                open_candidates.append((angle, contour))
-
-        closed_candidates = self._group(closed_candidates, hsv, False)
-        open_candidates = self._group(open_candidates, hsv, True)
-        closed_count = len(closed_candidates)
-        open_count = len(open_candidates)
-
-        if open_count < self.MIN_CONTOURS:
-            # On the physical gate the raised flag can be clipped at the top.
-            # Require both its remaining stripes AND the inclined boom.
-            raised = self._cropped_flag(hsv, mask, contours)
-            if raised:
-                open_candidates = raised
-                open_count = len(raised)
-
-        if max(closed_count, open_count) < self.MIN_CONTOURS:
+        # Determine flag orientation from the row of stripe centres. The
+        # diagonal print itself varies with perspective and gate installation.
+        stripes.sort(key=lambda s: s[2]*s[3], reverse=True)
+        closed_candidates, open_candidates, pairs = self._flags(stripes[:24], hsv)
+        if not open_candidates and pairs:
+            open_candidates = self._raised_boom(hsv, mask, pairs)
+        if bool(closed_candidates) == bool(open_candidates):
             return None
 
-        if min(closed_count, open_count) >= self.MIN_CONTOURS:
-            return None
-
-        if open_count > closed_count:
+        if open_candidates:
             state = 'barrier_open'
             candidates = open_candidates
         else:
@@ -154,30 +119,67 @@ class BarrierDetector:
             ),
         }
 
+    @classmethod
+    def _flags(cls, stripes, hsv):
+        """Find regular triples, plus high pairs that need boom confirmation."""
+        height, width = hsv.shape[:2]
+        scale = width / 640
+        closed, opened, high = [], [], []
+        neighbours = [[] for _ in stripes]
+        for i, j in combinations(range(len(stripes)), 2):
+            x, y, length, thickness, angle, _ = stripes[i]
+            u, v, size, depth, other, _ = stripes[j]
+            dx, dy = u-x, v-y
+            step = math.hypot(dx, dy)
+            if (not .55 < size/length < 1.8 or not .28*min(length, size) < step < .85*max(length, size)
+                    or abs((other-angle+90) % 180-90) > 15):
+                continue
+            # Neighbours must be across the stripes, with white between them.
+            direction = math.degrees(math.atan2(dy, dx))
+            if abs((direction-angle) % 180-90) > 45:
+                continue
+            xs, ys = np.rint(np.linspace([x, y], [u, v], 19)).astype(int).T
+            _, s, val = hsv[ys, xs].T
+            if np.count_nonzero((s < 85) & (val > 110)) < 3:
+                continue
+            if (min(x, u) > .5*width and max(y, v) < .22*height
+                    and 24*scale < min(length, size) and max(length, size) < 85*scale
+                    and min(thickness, depth) > 4*scale):
+                high.append((stripes[i], stripes[j]))
+            neighbours[i].append(j)
+            neighbours[j].append(i)
+
+        for i, adjacent in enumerate(neighbours):
+            x, y = stripes[i][:2]
+            for j, k in combinations(adjacent, 2):
+                a, b = stripes[j][:2]
+                c, d = stripes[k][:2]
+                dx, dy = c-a, d-b
+                offset = math.hypot(x-(a+c)/2, y-(b+d)/2)
+                span = math.hypot(dx, dy)
+                group = [stripes[n] for n in (j, i, k)]
+                # A partially obscured stripe can be wider. Be more tolerant
+                # when detecting a lowered flag than when authorizing motion.
+                if (abs(dx) < .6*abs(dy) and max(a, x, c) < .70*width
+                        and offset < .18*span):
+                    closed = [s[4:] for s in group]
+                elif (abs(dy) < .10*abs(dx) and min(a, x, c) > .50*width
+                      and max(b, y, d) < .35*height and offset < .10*span
+                      and all(s[2]/s[3] >= cls.MIN_ASPECT_RATIO for s in group)):
+                    opened = [s[4:] for s in group]
+        return closed, opened, high
+
     @staticmethod
-    def _cropped_flag(hsv, red, contours):
+    def _raised_boom(hsv, red, pairs):
         height, width = red.shape
         scale = width / 640
-        # A pair of wide, slanted stripes crossing the top of the frame.
-        flags = []
-        for contour in contours:
-            (x, y), (a, b), angle = cv2.minAreaRect(contour)
-            if not (.5*width < x < .88*width and y < .09*height
-                    and 24*scale < max(a, b) < 85*scale and 4*scale < min(a, b)
-                    and max(a, b) > 2.4*min(a, b)):
-                continue
-            angle = (angle + 90*(a < b)) % 180
-            if 18 <= angle <= 55:
-                flags.append((x, y, angle, contour))
-        if len(flags) < 2:
-            return []
         # Three small red decals, equally spaced on a white boom. Their
         # centres give its angle even if the decals themselves are skewed.
         mask = red & ((hsv[:, :, 1] >= 110) & (hsv[:, :, 2] >= 110)).astype('uint8')
         marks = []
         for contour in cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
             (x, y), size, _ = cv2.minAreaRect(contour)
-            if (.58*width < x < .97*width and .18*height < y < .51*height
+            if (.58*width < x < .97*width and .18*height < y < .60*height
                     and 20*scale**2 < cv2.contourArea(contour) < 125*scale**2
                     and 7*scale < max(size) < 23*scale):
                 marks.append((x, y, contour))
@@ -192,44 +194,24 @@ class BarrierDetector:
             for u, v, lower in marks:
                 dx, dy = (u-x)/2, (v-y)/2
                 angle = np.degrees(np.arctan2(dy, dx))
-                if not (45 <= angle <= 78 and 12*scale < np.hypot(dx, dy) < 34*scale):
+                step = math.hypot(dx, dy)
+                if not (45 <= angle <= 105 and 12*scale < step < 34*scale):
                     continue
                 middle = next((c for a, b, c in marks
                                if np.hypot(a-x-dx, b-y-dy) < 3*scale), None)
                 if middle is None or not all(white(x+k*dx, y+k*dy) for k in (.5, 1.5)):
                     continue
-                for a, b, alpha, first in flags:
-                    if abs((a-x)*dy - (b-y)*dx) > 65*scale*np.hypot(dx, dy):
+                for first, second in pairs:
+                    a, b = first[:2]
+                    c, d = second[:2]
+                    # The flag sits on the extension of the boom. Its stripe
+                    # centres run across that axis, including near vertical lift.
+                    if abs(((a+c)/2-x)*dy - ((b+d)/2-y)*dx) > 65*scale*step:
                         continue
-                    for c, d, beta, second in flags:
-                        if (8*scale < b-d < 35*scale and 0 < c-a < 35*scale
-                                and abs(alpha-beta) < 12 and white((a+c)/2, (b+d)/2)):
-                            return [(angle, s) for s in (upper, middle, lower, first, second)]
+                    if (max(b, d) < y-2*step
+                            and abs((c-a)*dx+(d-b)*dy) < .35*math.hypot(c-a, d-b)*step):
+                        return [(angle, s) for s in (upper, middle, lower, first[-1], second[-1])]
         return []
-
-    @staticmethod
-    def _group(candidates, hsv, raised):
-        """Find neighbouring red stripes with a white gap on one flag."""
-        boxes = []
-        for angle, contour in sorted(candidates, key=lambda a: cv2.contourArea(a[1]),
-                                     reverse=True)[:24]:
-            (x, y), size, _ = cv2.minAreaRect(contour)
-            boxes.append((x, y, max(size), angle, contour))
-        best = []
-        for x, y, size, angle, contour in boxes:
-            group = [(angle, contour)]
-            for u, v, length, other, candidate in boxes:
-                across, along = (v-y, u-x) if raised else (u-x, v-y)
-                if (abs(across) > .55*size or not 1 < abs(along) < 2.5*size
-                        or not .5 < length/size < 2 or abs(other-angle) > 18):
-                    continue
-                xs, ys = np.rint(np.linspace([x, y], [u, v], 19)).astype(int).T
-                _, s, val = hsv[ys, xs].T
-                if np.count_nonzero((s < 85) & (val > 110)) >= 3:
-                    group.append((other, candidate))
-            if len(group) > len(best):
-                best = group
-        return best
 
     def annotate(self, image, detection):
         """Draw the detected barrier and its state."""

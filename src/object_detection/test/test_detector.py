@@ -144,6 +144,53 @@ def test_hybrid_single_owner():
     assert [r['class_name'] for r in HybridBackend(Model()).predict(image)[0]] == ['traffic_light_red']
 
 
+def test_flag_at_right_edge_on_boot_148():
+    # Original positions, only the upper right crop retained from each frame.
+    detector = OpenCVBackend().barrier_detector
+    image = np.zeros((480, 640, 3), np.uint8)
+    for name in ('lifting148', 'raised148'):
+        crop = cv2.imread(str(Path(__file__).parent / (name+'.png')))
+        image.fill(0)
+        image[:crop.shape[0], -crop.shape[1]:] = crop
+        detection = detector.detect(image)
+        if name == 'lifting148':
+            assert detection is None
+        else:
+            assert detection['state'] == 'barrier_open'
+    # Both orientations in one frame must not authorize crossing.
+    image[125:220, 260:320] = 235
+    for y in (140, 160, 180, 200):
+        image[y:y+8, 270:310] = (0, 0, 230)
+    assert detector.detect(image) is None
+    image[:80] = 0
+    assert detector.detect(image)['state'] == 'barrier_closed'
+
+
+@pytest.mark.parametrize('angle', [30, 40, 50, 60, 70, 80, 90])
+def test_partial_flag_follows_boom_axis(angle):
+    image = np.zeros((480, 640, 3), np.uint8)
+    image[:145, 310:] = 230
+    axis = np.array([np.cos(np.radians(angle)), np.sin(np.radians(angle))])
+    normal = np.array([axis[1], -axis[0]])
+    pivot = np.array([555, 225])
+    for i in range(2):
+        centre = pivot - 200*axis + 21*i*normal
+        rect = cv2.boxPoints((tuple(centre), (42, 8), angle-22))
+        cv2.fillConvexPoly(image, rect.astype(np.int32), (0, 0, 230))
+    detector = OpenCVBackend().barrier_detector
+    assert detector.detect(image) is None
+    cv2.line(image, tuple(np.int32(pivot-60*axis)), tuple(np.int32(pivot+10*axis)),
+             (230, 230, 230), 17)
+    for i in range(3):
+        rect = cv2.boxPoints((tuple(pivot-21*i*axis), (11, 6), angle))
+        cv2.fillConvexPoly(image, rect.astype(np.int32), (0, 0, 230))
+    detection = detector.detect(image)
+    if angle < 45:
+        assert detection is None
+    else:
+        assert detection['state'] == 'barrier_open'
+
+
 def test_cropped_flag_needs_raised_boom_and_white_gaps():
     # Geometry from the physical gate; deliberately exclude people and scenery.
     image = np.zeros((480, 640, 3), np.uint8)
