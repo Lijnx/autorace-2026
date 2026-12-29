@@ -271,6 +271,20 @@ def test_gate_refinement_needs_recent_flag_in_search_zone(race, flag):
     assert race.line_target == pytest.approx(4.73)  # frozen near the line
 
 
+def gate_tick(race, t, label, distance=2.):
+    scan = SimpleNamespace(ranges=np.full(720, 2.), angle_min=-math.pi,
+                           angle_increment=math.pi/360, range_min=.05, range_max=16.)
+    # C1 faces backwards. Place the flag in front, relative to the axle.
+    scan.ranges[:12] = distance-race.p['laser_x']
+    if not np.isfinite(distance):
+        scan.ranges[:] = distance
+    race.odom(t, (0., 0., 0.), 0., 0.)
+    race.image_stamp = t
+    race.detections(t, {label} if label else set())
+    race.scan(t, scan)
+    return cmd(race, t)
+
+
 def test_gate_requires_closed_then_fresh_open_after_stop(race):
     race.start = .1
     race.change('to_gate')
@@ -286,22 +300,44 @@ def test_gate_requires_closed_then_fresh_open_after_stop(race):
     assert .04 < cmd(race)[0] < .12
     race.travel += .03
     assert cmd(race) == (0., 0., 'gate_wait')
-    for t in np.arange(1.35, 2.45, .1):
-        race.odom(t, (0., 0., 0.), 0., 0.)
-        race.scan_stamp = race.image_stamp = t
-        race.detections(t, set())
-        assert cmd(race, t) == (0., 0., 'gate_wait')
-    for i in range(5):
-        t += .1
-        race.odom(t, (0., 0., 0.), 0., 0.)
-        race.scan_stamp = race.image_stamp = t
-        race.detections(t, {'barrier_open'})
-        result = cmd(race, t)
-        if i < 4:
+    assert not race.closed_at_stop
+    for i in range(10):
+        assert gate_tick(race, 1.35+i*.1, 'barrier_closed', .266)[2] == 'gate_wait'
+    assert race.closed_at_stop
+    for i in range(31):
+        t = 2.5+i*.1
+        result = gate_tick(race, t, None if i == 17 else 'barrier_open')
+        if i < 30:
             assert result == (0., 0., 'gate_wait')
     assert result[2] == 'gate_cross'
     race.detections(t+.01, {'barrier_closed'})
     assert cmd(race, t+.01) == (0., 0., 'gate_closed')
+
+
+@pytest.mark.parametrize('obstacle', [.266, .346, float('nan')])
+def test_gate_needs_continuous_clear_scans(race, obstacle):
+    race.change('gate_wait')
+    race.start = race.gate_time = 1.25
+    for i in range(10):
+        gate_tick(race, 1.35+.1*i, 'barrier_closed', .266)
+    for i in range(60):
+        result = gate_tick(race, 2.5+.1*i, 'barrier_open', obstacle if i == 28 else 2.)
+        if i < 59:
+            assert result == (0., 0., 'gate_wait')
+    assert result[2] == 'gate_cross'
+
+
+def test_gate_unknown_after_one_open_or_reclosed_stays_stopped(race):
+    race.change('gate_wait')
+    race.start = race.gate_time = 1.25
+    for i in range(10):
+        gate_tick(race, 1.35+.1*i, 'barrier_closed', .266)
+    for i in range(42):
+        assert gate_tick(race, 2.5+.1*i, 'barrier_open' if i == 2 else None)[2] == 'gate_wait'
+    for i in range(45):
+        label = 'barrier_closed' if i == 25 else 'barrier_open'
+        assert gate_tick(race, 6.7+.1*i, label) == (0., 0., 'gate_wait')
+    assert not race.can_release
 
 
 def test_gate_visible_from_roadworks_cannot_authorize_crossing(race):
@@ -316,12 +352,9 @@ def test_gate_visible_from_roadworks_cannot_authorize_crossing(race):
     race.travel += .175
     assert cmd(race) == (0., 0., 'gate_wait')
     assert not race.closed_at_stop
-    for t in np.arange(1.35, 2.65, .1):
-        race.odom(t, (0., 0., 0.), 0., 0.)
-        race.scan_stamp = race.image_stamp = t
-        race.detections(t, {'barrier_open'})
-        assert cmd(race, t) == (0., 0., 'gate_wait')
-    assert race.seen_open >= race.p['gate_frames'] and not race.can_release
+    for t in np.arange(1.35, 5., .1):
+        assert gate_tick(race, t, 'barrier_open') == (0., 0., 'gate_wait')
+    assert not race.closed_at_stop and not race.can_release
 
 
 @pytest.mark.parametrize('line', [False, True])

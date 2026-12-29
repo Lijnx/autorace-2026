@@ -75,9 +75,11 @@ class BarrierDetector:
         # Determine flag orientation from the row of stripe centres. The
         # diagonal print itself varies with perspective and gate installation.
         stripes.sort(key=lambda s: s[2]*s[3], reverse=True)
-        closed_candidates, open_candidates, pairs = self._flags(stripes[:24], hsv)
-        if not open_candidates and pairs:
-            open_candidates = self._raised_boom(hsv, mask, pairs)
+        closed_candidates, open_candidates = self._flags(stripes[:24], hsv)
+        if not open_candidates and not closed_candidates:
+            # On the rover the flag may leave the frame completely. Its
+            # remaining stripes and the raised shaft are independent evidence.
+            open_candidates = self._raised_boom(hsv, mask) or self._cropped_stripes(hsv)
         if bool(closed_candidates) == bool(open_candidates):
             return None
 
@@ -121,14 +123,13 @@ class BarrierDetector:
 
     @classmethod
     def _flags(cls, stripes, hsv):
-        """Find regular triples, plus high pairs that need boom confirmation."""
+        """Find complete flags by the arrangement of three stripe centres."""
         height, width = hsv.shape[:2]
-        scale = width / 640
-        closed, opened, high = [], [], []
+        closed, opened = [], []
         neighbours = [[] for _ in stripes]
         for i, j in combinations(range(len(stripes)), 2):
-            x, y, length, thickness, angle, _ = stripes[i]
-            u, v, size, depth, other, _ = stripes[j]
+            x, y, length, _, angle, _ = stripes[i]
+            u, v, size, _, other, _ = stripes[j]
             dx, dy = u-x, v-y
             step = math.hypot(dx, dy)
             if (not .55 < size/length < 1.8 or not .28*min(length, size) < step < .85*max(length, size)
@@ -142,10 +143,6 @@ class BarrierDetector:
             _, s, val = hsv[ys, xs].T
             if np.count_nonzero((s < 85) & (val > 110)) < 3:
                 continue
-            if (min(x, u) > .5*width and max(y, v) < .22*height
-                    and 24*scale < min(length, size) and max(length, size) < 85*scale
-                    and min(thickness, depth) > 4*scale):
-                high.append((stripes[i], stripes[j]))
             neighbours[i].append(j)
             neighbours[j].append(i)
 
@@ -167,10 +164,53 @@ class BarrierDetector:
                       and max(b, y, d) < .35*height and offset < .10*span
                       and all(s[2]/s[3] >= cls.MIN_ASPECT_RATIO for s in group)):
                     opened = [s[4:] for s in group]
-        return closed, opened, high
+        return closed, opened
 
     @staticmethod
-    def _raised_boom(hsv, red, pairs):
+    def _cropped_stripes(hsv):
+        """Red neighbours separated by white, adapted from autorace-team
+        97c1b6d, gate_finish.flag_stripes. Only inspect the top right corner.
+        """
+        h, w = hsv.shape[:2]
+        left = int(.56*w)
+        roi = hsv[:int(.24*h), left:]
+        red = cv2.inRange(roi, (0, 95, 90), (10, 255, 255))
+        red |= cv2.inRange(roi, (165, 95, 90), (179, 255, 255))
+        red = cv2.morphologyEx(red, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        _, labels, stats, centres = cv2.connectedComponentsWithStats(red)
+        area = stats[:, cv2.CC_STAT_AREA]
+        scale = h*w/(640*480)
+        spots = 1 + np.argsort(-area[1:])[:24]
+        for i, j in combinations(spots[area[spots] >= 45*scale], 2):
+            # The upper image boundary truncates the print, so its visible
+            # length does not predict the size of the next stripe (boot 149).
+            if (min(stats[i, 1], stats[j, 1]) > 1 or area[j] < .3*area[i]
+                    or area[i]+area[j] < 180*scale):
+                continue
+            dx, dy = centres[j]-centres[i]
+            # A vertical stack is consistent with the lowered flag, even
+            # if it enters at the very top of the image on a bend (boot 141).
+            if abs(dx) < .6*abs(dy) or math.hypot(dx, dy) > 1.6*stats[[i, j], 2:4].max():
+                continue
+            x, y = np.rint(np.linspace(centres[i], centres[j], 21)).astype(int).T
+            ids = labels[y, x]
+            gap = (ids != i) & (ids != j)
+            if gap.sum() < 4 or gap.all() or ids[gap].any():
+                continue
+            _, sat, val = roi[y, x].T
+            white = (sat[gap] <= 70) & (val[gap] >= .8*val[~gap].mean())
+            if white.mean() >= .6:
+                result = []
+                for k in (i, j):
+                    rows, cols = np.nonzero(labels == k)
+                    points = np.column_stack((cols+left, rows)).astype(np.int32)
+                    _, (a, b), angle = cv2.minAreaRect(points)
+                    result.append(((angle+90*(a < b)) % 180, points.reshape(-1, 1, 2)))
+                return result
+        return []
+
+    @staticmethod
+    def _raised_boom(hsv, red):
         height, width = red.shape
         scale = width / 640
         # Three small red decals, equally spaced on a white boom. Their
@@ -179,7 +219,7 @@ class BarrierDetector:
         marks = []
         for contour in cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
             (x, y), size, _ = cv2.minAreaRect(contour)
-            if (.58*width < x < .97*width and .18*height < y < .60*height
+            if (.58*width < x < width and .18*height < y < .60*height
                     and 20*scale**2 < cv2.contourArea(contour) < 125*scale**2
                     and 7*scale < max(size) < 23*scale):
                 marks.append((x, y, contour))
@@ -201,16 +241,7 @@ class BarrierDetector:
                                if np.hypot(a-x-dx, b-y-dy) < 3*scale), None)
                 if middle is None or not all(white(x+k*dx, y+k*dy) for k in (.5, 1.5)):
                     continue
-                for first, second in pairs:
-                    a, b = first[:2]
-                    c, d = second[:2]
-                    # The flag sits on the extension of the boom. Its stripe
-                    # centres run across that axis, including near vertical lift.
-                    if abs(((a+c)/2-x)*dy - ((b+d)/2-y)*dx) > 65*scale*step:
-                        continue
-                    if (max(b, d) < y-2*step
-                            and abs((c-a)*dx+(d-b)*dy) < .35*math.hypot(c-a, d-b)*step):
-                        return [(angle, s) for s in (upper, middle, lower, first[-1], second[-1])]
+                return [(angle, s) for s in (upper, middle, lower)]
         return []
 
     def annotate(self, image, detection):

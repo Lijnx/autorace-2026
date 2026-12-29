@@ -191,7 +191,30 @@ def test_partial_flag_follows_boom_axis(angle):
         assert detection['state'] == 'barrier_open'
 
 
-def test_cropped_flag_needs_raised_boom_and_white_gaps():
+def test_boot_149_flag_and_shaft_are_independent():
+    crop = cv2.imread(str(Path(__file__).with_name('raised149.png')))
+    image = np.zeros((480, 640, 3), np.uint8)
+    image[:crop.shape[0], -crop.shape[1]:] = crop
+    detector = OpenCVBackend().barrier_detector
+    assert detector.detect(image)['state'] == 'barrier_open'
+    flag = image.copy()
+    flag[26:] = 0
+    assert detector.detect(flag)['state'] == 'barrier_open'
+    image[:26] = 0
+    assert detector.detect(image)['state'] == 'barrier_open'
+    image[180:210] = 0  # one decal missing
+    assert detector.detect(image) is None
+
+
+def test_vertical_fragments_at_top_right_do_not_signal_open():
+    image = np.zeros((480, 640, 3), np.uint8)
+    image[:55, 624:] = 220
+    image[:11, 628:] = (0, 0, 230)
+    image[26:54, 628:] = (0, 0, 230)
+    assert OpenCVBackend().barrier_detector.detect(image) is None
+
+
+def test_cropped_flag_and_boom_need_white_gaps():
     # Geometry from the physical gate; deliberately exclude people and scenery.
     image = np.zeros((480, 640, 3), np.uint8)
     image[:40, 365:455] = 235
@@ -199,6 +222,8 @@ def test_cropped_flag_needs_raised_boom_and_white_gaps():
         rect = cv2.boxPoints((centre, (42, 9), 30)).astype(np.int32)
         cv2.fillConvexPoly(image, rect, (0, 0, 230))
     detector = OpenCVBackend().barrier_detector
+    assert detector.detect(image)['state'] == 'barrier_open'
+    image[image[:, :, 0] > 0] = 0
     assert detector.detect(image) is None
     cv2.line(image, (493, 138), (548, 205), (220, 220, 220), 15)
     for centre in [(507, 154), (520, 171), (533, 187)]:
@@ -206,6 +231,8 @@ def test_cropped_flag_needs_raised_boom_and_white_gaps():
         cv2.fillConvexPoly(image, rect, (0, 0, 230))
     assert detector.detect(image)['state'] == 'barrier_open'
     image[:45] = 0
+    assert detector.detect(image)['state'] == 'barrier_open'
+    image[image[:, :, 0] > 0] = 0
     assert detector.detect(image) is None
 
 
