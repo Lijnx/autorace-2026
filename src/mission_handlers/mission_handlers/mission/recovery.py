@@ -36,7 +36,7 @@ class EdgeHistory:
             samples.clear()
 
     def retry_yellow(self, travel, lane, detector, p):
-        """On the gate bend, the white divider lies beyond the tracked yellow edge."""
+        """Retry the gate bend without a divider or glare beside tracked yellow."""
         yellow = self.samples['yellow']
         if (lane.error is not None or len(yellow) < 3 or travel-yellow[-3][0] > p['edge_memory_m']
                 or not lane.yellow.any() or not lane.white.any()):
@@ -51,6 +51,11 @@ class EdgeHistory:
             if shared.sum() >= p['pair_overlap_m']*detector.SCALE:
                 right = part.shape[1]-1-part[shared, ::-1].argmax(axis=1)
                 reject[index] = np.all(right < edge[shared])
+                # Once the real white edge leaves memory, a single reflection
+                # can survive. Keep it if even one row could span the lane.
+                if count == 2 and p.get('paired_lane_width_m'):
+                    gap = part[shared].argmax(axis=1) - edge[shared]
+                    reject[index] |= np.all(gap < p['paired_lane_width_m'][0]*detector.SCALE)
         if reject.any():
             lane.white = np.where(reject[labels], 0, lane.white)
             detector.select_target(lane)

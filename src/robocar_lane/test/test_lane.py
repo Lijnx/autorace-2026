@@ -102,37 +102,40 @@ def test_first_bend_white_fixing_without_yellow(monkeypatch):
     assert detector.detect(road).error is None
 
 
-def test_gate_bend_divider_left_of_tracked_yellow(monkeypatch, detector):
+@pytest.mark.parametrize('name, expected', [('gate141_road', -.10), ('gate146_road', -.09)])
+def test_gate_bend_divider_or_glare_by_tracked_yellow(monkeypatch, detector, name, expected):
     from mission_handlers.mission.mission_manager import MissionManager
 
     p = PARAMS.copy()
-    for name in ('race', 'race_robot'):
-        p.update(yaml.safe_load((HERE.parent/f'config/{name}.yaml').read_text())
+    for profile in ('race', 'race_robot'):
+        p.update(yaml.safe_load((HERE.parent/f'config/{profile}.yaml').read_text())
                  ['lane_follower']['ros__parameters'])
     det = LaneDetector(detector.k, [], p)
     race = MissionManager(p)
     race.start = 1.
     race.change('to_gate')
-    # Boot 141, projection at frame 645 after TO_GATE. Two yellow edges
-    # surround a white divider. Only the rightmost yellow belongs to our lane.
-    road = frame('gate141_road')
+    # Boot 141, frame 645 after TO_GATE: a divider between two yellow edges.
+    # Boot 146, frame 488: glare on the road to the right of the yellow tape.
+    road = frame(name)
     monkeypatch.setattr(cv2, 'remap', lambda *args: road)
     raw = det.detect(road)
     assert raw.error is None and raw.white.any()
     race.edges.retry_yellow(0., raw, det, p)
     assert raw.error is None  # No tracked yellow yet.
-    labels = cv2.connectedComponents(raw.yellow)[1]
-    inner = labels == labels[:, ::-1][0, raw.yellow[0, ::-1].argmax()]
+    if name == 'gate141_road':
+        labels = cv2.connectedComponents(raw.yellow)[1]
+        inner = labels == labels[:, ::-1][0, raw.yellow[0, ::-1].argmax()]
     for i in range(5):
         t = 1.+i*.2
         race.odom(t, (.02*i, 0., 0.), .1, 0.)
         lane = det.detect(road)
         if i < 4:
-            lane.yellow[~inner] = 0
+            if name == 'gate141_road':
+                lane.yellow[~inner] = 0
             lane.white[:] = 0
             det.select_target(lane)
         race.image(t, lane, det)
-    assert lane.error == pytest.approx(-.10, abs=.01)
+    assert lane.error == pytest.approx(expected, abs=.01)
     assert not lane.white.any() and not race.edges.samples['white']
     race.detections(t, set())
     race.scan_stamp = t
@@ -142,6 +145,22 @@ def test_gate_bend_divider_left_of_tracked_yellow(monkeypatch, detector):
     assert state == 'to_gate' and v > 0 and w < 0
     race.points = np.array([[.15, 0.]])
     assert race.command(t+.02, lane.error, yaw, math.inf) == (0., 0., 'footprint')
+
+
+def test_gate_bend_keeps_possible_right_edge(detector):
+    from mission_handlers.mission.recovery import EdgeHistory
+
+    profile = yaml.safe_load((HERE.parent/'config/race_robot.yaml').read_text())
+    p = profile['lane_follower']['ros__parameters']
+    edges = EdgeHistory()
+    edges.samples['yellow'].extend((s, None) for s in (0., .02, .04))
+    lane = detector.detect(np.zeros_like(frame('start')))
+    lane.yellow[:60, 75] = 255
+    lane.white[:60, 150] = 255  # 37.5 cm, except at the far end of the curve.
+    lane.white[0, 150] = 0
+    lane.white[0, 151] = 255  # 38 cm is still a possible pair.
+    edges.retry_yellow(.06, lane, detector, p)
+    assert lane.white.any() and lane.error is None
 
 
 def test_steers_back_after_left_displacement(detector):

@@ -71,6 +71,10 @@ def replay(path):
         assert len(after) == 908
         assert all(x is not None and -.12 <= x <= -.08 for x in after[612:])
         assert after[619:622] == before[619:622]
+    if path.name.startswith('20261229T022156Z-race-146-'):
+        # Glare replaces the real right edge just before the 25 s pause.
+        assert len(after) == 866 and None not in after
+        assert all(-.10 <= x <= -.06 for x in after[483:])
 
 
 if __name__ == '__main__':
