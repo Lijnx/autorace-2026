@@ -94,7 +94,9 @@ class Track:
         return bool(scan_quality(bench.last['/scan'], params, reverse=True)[0])
 
     def wait_green(self, bench, check):
-        print('Hold/Disarmed. Ожидание красного сигнала.', flush=True)
+        no_light = self.scan_config.get('no_light')
+        message = 'Проверка старта без светофора.' if no_light else 'Ожидание красного сигнала.'
+        print(f'Hold/Disarmed. {message}', flush=True)
         deadline = time.monotonic() + self.scan_config.get('traffic_timeout', 300.)
         announced = False
         report_at = time.monotonic() + .5
@@ -120,7 +122,7 @@ class Track:
                     report_at = time.monotonic()+5.
                 rclpy.spin_once(bench, timeout_sec=.04)
                 continue
-            if not announced and self.red_confirmed:
+            if not no_light and not announced and self.red_confirmed:
                 print('Красный подтверждён. Ожидание зелёного сигнала.', flush=True)
                 announced = True
             if ready:
@@ -150,6 +152,8 @@ class Track:
         stops = ('brake_hold',) if action == 'test-start' else ('brake_hold', 'gate_wait', 'done')
         if action == 'test-track' and self.scan_config.get('parking'):
             stops = ('brake_hold', 'park_select', 'park_hold', 'gate_wait', 'done')
+        if self.scan_config.get('no_gate'):
+            stops = tuple(stop for stop in stops if stop != 'gate_wait')
         previous = 'wait_green'
         self.anchor = None
         index = 0
@@ -190,7 +194,7 @@ class Track:
                     and 0 <= age(bench.now(), bench.last['/odom']) <= .35):
                 raise RuntimeError('stop_unconfirmed')
             previous = result
-            if expected == 'park_hold' and result == 'gate_wait' and self.parking_skipped:
+            if expected == 'park_hold' and self.parking_skipped and result == stops[index+1]:
                 index += 2
                 self.anchor = None
                 continue
@@ -239,7 +243,8 @@ class Track:
             now = time.monotonic()
             if stamp-self.start > self.scan_config.get('max_duration_s', 600.):
                 raise RuntimeError('race_timeout')
-            skipped = (expected == 'park_hold' and self.parking_skipped and state == 'gate_wait')
+            after_parking = 'done' if self.scan_config.get('no_gate') else 'gate_wait'
+            skipped = expected == 'park_hold' and self.parking_skipped and state == after_parking
             if (state in (expected, 'sensor_pause') or skipped) and v == w == 0 and guard.started:
                 return state
             turning = parking and state in PIVOTS
@@ -325,7 +330,8 @@ class Track:
 
 
 @contextmanager
-def perception(bench: Bench, params=Path('/lane.yaml'), *, parking=False):
+def perception(bench: Bench, params=Path('/lane.yaml'), *, parking=False,
+               no_light=False, no_gate=False):
     if not params.is_file():
         raise RuntimeError('Нужна калибровка полосы /lane.yaml')
     if bench.count_publishers('/perception/detections') or bench.count_publishers('/cmd_vel'):
@@ -335,6 +341,8 @@ def perception(bench: Bench, params=Path('/lane.yaml'), *, parking=False):
     lane = LaneFollower(supervisor=track, cli_args=['--ros-args', '--params-file', str(params)],
                          parameter_overrides=[Parameter('race', value=True),
                                               Parameter('parking', value=parking)])
+    # Only the operator's current command can omit a station, never a saved calibration.
+    lane.race.p.update(no_light=no_light, no_gate=no_gate)
     track.scan_config = lane.race.p.copy()
     if track.scan_config['parking'] != parking:
         lane.destroy_node()

@@ -133,6 +133,24 @@ def test_real_start_needs_red_then_green(race):
     assert cmd(race, 2.42)[2] == 'accelerate'
 
 
+@pytest.mark.parametrize('no_light,no_gate', [(False, True), (True, False), (True, True)])
+def test_optional_signal_still_requires_release_lane_and_clear_path(race, no_light, no_gate):
+    race.p.update(no_light=no_light, no_gate=no_gate)
+    race.supervised_start = True
+    race.release = race.red_confirmed = False
+    race.detections(1.25, set())
+    assert cmd(race) == (0., 0., 'wait_green')
+    assert race.can_release == no_light
+    race.release = True
+    assert race.command(1.25, None, None, math.inf) == (0., 0., 'wait_green')
+    assert race.wait_reason == 'lost_lane'
+    race.points = np.array([[.15, 0.]])
+    assert cmd(race) == (0., 0., 'wait_green')
+    assert race.wait_reason == 'footprint'
+    race.points = np.empty((0, 2))
+    assert cmd(race)[2] == ('accelerate' if no_light else 'wait_green')
+
+
 def test_boot_127_stationary_ekf_during_arm(race):
     race = MissionManager(race.p, supervised_start=True)
     race.odom(1.25, (0., 0., 0.), 0., 0.)
@@ -228,6 +246,34 @@ def test_gate_requires_closed_then_fresh_open_after_stop(race):
     assert result[2] == 'gate_cross'
     race.detections(t+.01, {'barrier_closed'})
     assert cmd(race, t+.01) == (0., 0., 'gate_closed')
+
+
+@pytest.mark.parametrize('line', [False, True])
+def test_no_gate_ignores_stop_line_and_still_finishes(race, line):
+    race.p['no_gate'] = True
+    race.start = .1
+    race.change('to_gate')
+    race.travel = race.gate_limit-.25
+    road = np.zeros((152, 273, 3), np.uint8)
+    det = SimpleNamespace(origin=(136, 176), SCALE=200)
+    if line:
+        road[102:110, 106:166] = 255
+    for t in (1., 1.1, 1.2):
+        race.detections(t, set())
+        race.image(t, SimpleNamespace(road=road), det)
+    race.travel += .20
+    assert race.line_count == 0 and cmd(race) == (.12, 0., 'to_gate')
+    race.travel += .06
+    assert cmd(race)[2] == 'finish'
+    road[:] = 0
+    for i in range(12):
+        row = 80+8*(i % 2)
+        road[row:row+8, 88+i*8:96+i*8] = 255
+    for t in (1.3, 1.4):
+        race.image(t, SimpleNamespace(road=road), det)
+    assert cmd(race, 1.4)[2] == 'cross_line'
+    race.travel = race.finish
+    assert cmd(race, 1.45) == (0., 0., 'done')
 
 
 def test_moving_in_hold_is_a_fault(race):

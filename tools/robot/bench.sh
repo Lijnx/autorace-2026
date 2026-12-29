@@ -26,7 +26,14 @@ stop_container() {
 camera=false
 verified=false
 case "$mode $*" in
-  'prepare-race '|'diagnose-start '|'race '|'race --parking') ;;
+  'prepare-race '|'diagnose-start ') ;;
+  'race '*)
+    for arg in "$@"; do
+      case "$arg" in
+        --parking|--no-light|--no-gate) ;;
+        *) fail 'robot race [--parking] [--no-light] [--no-gate]' ;;
+      esac
+    done ;;
   'start '*)
     for arg in "$@"; do
       case "$arg" in

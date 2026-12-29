@@ -7,8 +7,8 @@ image=${ROBOT_IMAGE:-autorace-robot:lyrical}
 mode=${1:-help}
 case "$mode" in
   prepare-race|race|diagnose-start)
-    if [[ $# != 1 && ! ($mode == race && $# == 2 && $2 == --parking) ]]; then
-      echo 'Использование: robot prepare-race, robot diagnose-start или robot race [--parking]' >&2
+    if [[ $# != 1 && $mode != race ]]; then
+      echo 'Использование: robot prepare-race, robot diagnose-start или robot race [--parking] [--no-light] [--no-gate]' >&2
       exit 2
     fi
     export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-23}

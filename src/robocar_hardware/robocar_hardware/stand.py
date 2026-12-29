@@ -30,7 +30,7 @@ def stable(rows, duration):
                     for r in rows))
 
 
-def align(output):
+def align(output, *, no_light=False):
     """Write the measured extrinsic only to this attempt's parameter file."""
     root = Path(get_package_share_directory('robocar_lane'))/'config'
     config = yaml.safe_load(Path('/lane.yaml').read_text())
@@ -40,7 +40,7 @@ def align(output):
     params.update(config['lane_follower']['ros__parameters'])
     bench = Bench(camera=True)
     try:
-        pitch = observe(bench, params)
+        pitch = observe(bench, params, no_light=no_light)
     finally:
         bench.destroy_node()
     config['lane_follower']['ros__parameters']['camera_pitch'] = pitch
@@ -48,7 +48,7 @@ def align(output):
     print(f'Старт подтверждён. Наклон камеры {math.degrees(pitch):.2f}° ({pitch:.5f} рад).')
 
 
-def observe(bench, params):
+def observe(bench, params, *, no_light=False):
     info, emergency = deque(maxlen=1), deque(maxlen=1)
     bench.create_subscription(CameraInfo, '/camera/camera_info', info.append, qos_profile_sensor_data)
     bench.create_subscription(Bool, '/safety/emergency_stop',
@@ -82,11 +82,12 @@ def observe(bench, params):
             frame = bridge.imgmsg_to_cv2(image, 'bgr8')
             place = placement(frame, info[0].k, info[0].d, params)
             hint = place.hint() if place else 'Не вижу обе границы и клетки старта. Проверьте положение.'
-            lamp = StartLightDetector().detect(frame)
-            if lamp:
-                red = now if lamp['class_id'] == 0 else None
-            if not hint and (red is None or not 0 <= now-red < 1_000_000_000):
-                hint = 'Место верное. Нужен красный сигнал.'
+            if not no_light:
+                lamp = StartLightDetector().detect(frame)
+                if lamp:
+                    red = now if lamp['class_id'] == 0 else None
+                if not hint and (red is None or not 0 <= now-red < 1_000_000_000):
+                    hint = 'Место верное. Нужен красный сигнал.'
         if hint:
             pitches.clear()
             if time.monotonic() >= report:
@@ -95,7 +96,8 @@ def observe(bench, params):
             continue
         if not pitches:
             bench.coast.clear()
-            print(f'Вижу старт и красный. Не трогайте робота {duration:g} с.', flush=True)
+            seen = 'старт' if no_light else 'старт и красный'
+            print(f'Вижу {seen}. Не трогайте робота {duration:g} с.', flush=True)
         pitches.append(place.pitch)
         if len(bench.coast) < 2:
             continue

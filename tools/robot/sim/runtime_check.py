@@ -71,15 +71,19 @@ class Model(Node):
             self.green_at = time.monotonic() + 6.
             red = cv2.imread('/ws/src/images/traffic_light_red.png')
             red = cv2.resize(red, (640, 480), interpolation=cv2.INTER_AREA)
-            if scenario in ('floor_track_race', 'floor_track_race_parking'):
+            if scenario.startswith('floor_track_race'):
                 # The signal fixture starts beyond the strip. Add the two
                 # chequered rows seen from the alignment position for the CLI.
                 for i in range(-6, 6):
                     u, v = 320+58*i, 295+26*(i % 2)
                     cv2.rectangle(red, (u, v), (u+56, v+24), (242, 242, 242), -1)
+            if scenario == 'floor_track_race_flags':
+                red[150:205, 175:225] = 60  # Remove the signal from the start fixture.
             self.red = red.tobytes()
             image = cv2.imread('/ws/src/images/traffic_light_green.png')
             self.green = cv2.resize(image, (640, 480), interpolation=cv2.INTER_AREA).tobytes()
+            if scenario == 'floor_track_race_flags':
+                self.green = self.red
             self.blank = bytes(len(self.green))
             self.no_lane = self.green[:120*1920] + self.blank[120*1920:]
             if scenario == 'floor_track_glitches':
@@ -221,7 +225,8 @@ class Model(Node):
                 for i in range(-60, 60):
                     self.scan.ranges[i] = .00475 if len(self.commands) >= 12 and not self.holds else 2.
             if (self.fault('floor_track_obstacle') or self.fault('floor_track_c1')
-                    or self.fault('floor_track_race') or self.fault('floor_track_race_parking')):
+                    or self.fault('floor_track_race') or self.fault('floor_track_race_parking')
+                    or self.fault('floor_track_race_flags')):
                 self.scan.ranges[0] = .24
             self.lidar.publish(self.scan)
         if any(self.fault(k) for k in ('stale_odom', 'wheels_stale_odom', 'floor_stale_odom',
@@ -348,18 +353,26 @@ def check_race_cli(bench, model):
     model.green_at = time.monotonic()+21
     parking = model.scenario == 'floor_track_race_parking'
     args = base+['race', domain]+(['--parking'] if parking else [])
+    flags = model.scenario == 'floor_track_race_flags'
+    if flags:
+        args += ['--no-light', '--no-gate']
     result = subprocess.run(['script', '-qec', ' '.join(args), '/dev/null'],
                             input='PARK\n' if parking else 'TRACK\n',
                             stdout=subprocess.PIPE, text=True, timeout=45)
     print(result.stdout)
     assert result.returncode == 1 and 'footprint' in result.stdout
     assert 'Наклон камеры' in result.stdout
+    if flags:
+        assert 'Без светофора' in result.stdout and 'без шлагбаума' in result.stdout
+        assert 'Ожидание красного' not in result.stdout
     assert ('с парковкой и задним ходом' in result.stdout) == parking
     assert model.arm_requests == [True, False] and model.guided_count == 1
     assert model.mode == 4 and not model.armed and model.commands[-1] == 0.
     assert (attempts/'boot-85.once').is_file()
     if root.is_dir():
         run, = set(root.iterdir()) - existing
+        info = json.loads((run/'run.json').read_text())
+        assert info['no_light'] == info['no_gate'] == flags
         assert 'footprint' in (run/'result.txt').read_text()
         counts = json.loads((run/'summary.json').read_text())
         for topic in ('/cmd_vel', '/ap/cmd_vel', '/ap/status', '/ap/twist/filtered',
@@ -374,9 +387,11 @@ def check_race_cli(bench, model):
 
 def check_floor(bench, model):
     case = model.scenario.removeprefix('floor_')
-    if case in ('track_race', 'track_race_parking', 'track_diagnose'):
+    if case in ('track_race', 'track_race_parking', 'track_race_flags', 'track_diagnose'):
         check_race_cli(bench, model)
         return
+    no_gate = case.endswith('_no_gate')
+    case = case.removesuffix('_no_gate')
     parking = case in ('track_park', 'track_park_obstacle', 'track_park_skip')
     if case in ('track_holds', 'track_reboot', 'track_prepared', 'track_slow_sync') or parking:
         from robocar_hardware.track import Track
@@ -387,10 +402,12 @@ def check_floor(bench, model):
                 super().__init__()
                 self.index = 0
                 self.started = None
-                self.scan_config.update(parking=parking, parking_speed=.08)
+                self.scan_config.update(parking=parking, parking_speed=.08, no_gate=no_gate)
 
             def decision(self, bench):
                 phases = ['wait_green', 'brake_hold', 'gate_wait', 'done']
+                if no_gate:
+                    phases.remove('gate_wait')
                 if parking:
                     phases.insert(2, 'park_select')
                     if case != 'track_park_skip':
@@ -453,14 +470,14 @@ def check_floor(bench, model):
         assert model.mode == 4 and not model.armed
         if parking:
             skip = case == 'track_park_skip'
-            assert model.guided_count == model.hold_transitions == (4 if skip else 5)
+            assert model.guided_count == model.hold_transitions == (4 if skip else 5)-int(no_gate)
             assert (min(model.commands) < 0) != skip
             assert any(not v and w for _, v, w in model.motion)
             print(f'Parking: skip={skip}, Guided={model.guided_count}, one Arm, Hold/Disarmed')
             return
-        assert model.guided_count == model.hold_transitions == 3
-        assert sum(v == 0 for v in model.commands) == 3
-        print('Three Guided sessions, two resumes, one Arm, final Hold/Disarmed')
+        assert model.guided_count == model.hold_transitions == 3-int(no_gate)
+        assert sum(v == 0 for v in model.commands) == model.guided_count
+        print(f'Guided={model.guided_count}, one Arm, final Hold/Disarmed')
         return
     if case.startswith('track'):
         from robocar_hardware.track import perception

@@ -197,27 +197,35 @@ def diagnose(domain, seconds=15.):
         raise RuntimeError('Проверьте целостность записи')
 
 
-def race(domain, *, parking=False):
+def race(domain, *, parking=False, no_light=False, no_gate=False):
     from .stand import align
     boot = prepared_boot(domain)
     if not sys.stdin.isatty():
         raise RuntimeError('Отменено')
     scenario = 'с парковкой и задним ходом' if parking else 'без парковки'
+    if no_gate:
+        scenario += ', без шлагбаума и остановки у стоп-линии'
     confirm = 'PARK' if parking else 'TRACK'
+    start = ('Без светофора: Arm и старт сразу после подтверждения и проверок.'
+             if no_light else 'Arm по зелёному.')
     print(f'Круг {scenario}, домен {domain}, Pixhawk №{boot}. До 0,30 м/с. '
-          'Arm по зелёному. После пауз движение возобновляется автоматически.')
+          f'{start} После пауз движение возобновляется автоматически.')
     print('Оставьте Safety мигающей до подсказки. Установите робота на старт.', flush=True)
     with TemporaryDirectory(dir='/dev/shm') as tmp:
         lane = Path(tmp)/'lane.yaml'
-        align(lane)
+        align(lane, no_light=no_light)
+        if no_light or no_gate:
+            print(f'Круг {scenario}. {start}', flush=True)
         if input('Трасса свободна, USB снят, разблокируйте Safety, оператор у выключателя. '
                  f'Для разрешения этого проезда введите {confirm}: ') != confirm:
             raise RuntimeError('Отменено')
-        with recording(domain, boot, 'parking' if parking else 'race', lane=lane):
+        with recording(domain, boot, 'parking' if parking else 'race', lane=lane,
+                       no_light=no_light, no_gate=no_gate):
             from .track import perception
             bench = Bench(camera=True)
             try:
-                with perception(bench, lane, parking=parking) as track:
+                with perception(bench, lane, parking=parking, no_light=no_light,
+                                no_gate=no_gate) as track:
                     track.aligned = True
                     bench.wrc_test('test-track', boot, track=track, prepared=True)
             finally:
@@ -230,9 +238,11 @@ def main():
     parser.add_argument('domain', type=int)
     parser.add_argument('--boot', type=int)
     parser.add_argument('--parking', action='store_true')
+    parser.add_argument('--no-light', action='store_true', help='старт без светофора')
+    parser.add_argument('--no-gate', action='store_true', help='проезд без шлагбаума')
     args = parser.parse_args()
-    if args.parking and args.action != 'race':
-        parser.error('--parking доступен только при старте')
+    if (args.parking or args.no_light or args.no_gate) and args.action != 'race':
+        parser.error('--parking, --no-light и --no-gate доступны только при старте')
     if (args.action == 'odom') != (args.boot is not None):
         parser.error('Номер загрузки передаётся только между этапами подготовки')
     rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO)
@@ -241,7 +251,7 @@ def main():
             raise RuntimeError('Домены терминала и контейнера различаются')
         with exclusive():
             if args.action == 'race':
-                race(args.domain, parking=args.parking)
+                race(args.domain, parking=args.parking, no_light=args.no_light, no_gate=args.no_gate)
             elif args.action == 'diagnose-start':
                 diagnose(args.domain)
             else:

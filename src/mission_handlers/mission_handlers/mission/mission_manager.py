@@ -19,6 +19,7 @@ from .recovery import EdgeHistory, LaneHistory, jumped
 RECOVERABLE = {'invalid_scan', 'stale_scan', 'stale_camera', 'stale_detector', 'stale_odom',
                'incomplete_frame', 'camera_covered', 'lost_lane', 'stale_imu'}
 HOLDS = ('brake_hold', 'gate_wait', 'park_select', 'park_hold')
+GATE_CROSS_M = 1.
 
 
 class MissionManager:
@@ -281,7 +282,8 @@ class MissionManager:
                 self.parking.approach(self.pose, lane.white, detector)
         if self.phase == 'park_select' and self.held(.20) and bgr is not None:
             self.parking.image(self.pose, lane.road, bgr, detector)
-        if self.phase == 'to_gate' and self.travel-self.entered > self.gate_after:
+        if (self.phase == 'to_gate' and not self.p.get('no_gate')
+                and self.travel-self.entered > self.gate_after):
             distance = line_distance(lane.road, detector.origin, detector.SCALE)
             if distance is not None and .18 < distance < .70 and self.line_count < 3:
                 target = self.travel + distance
@@ -377,7 +379,8 @@ class MissionManager:
                 self.wait_reason = 'lost_lane'
             elif blocked(self.points, p['straight_speed'], 0., 0., lap=True):
                 self.wait_reason = 'footprint'
-            self.can_release = (not self.wait_reason and self.green_confirmed()
+            signal_ready = (self.supervised_start and p.get('no_light')) or self.green_confirmed()
+            self.can_release = (not self.wait_reason and signal_ready
                                 and (self.supervised_start or self.held(.25)))
             if not self.can_release or not self.release:
                 return 0., 0., 'wait_green'
@@ -430,7 +433,12 @@ class MissionManager:
             if phase == 'to_gate':
                 self.gate_after = p['parking_gate_after_m']
                 self.gate_limit = p['parking_gate_limit_m']
-        if self.phase == 'to_gate':
+        if self.phase == 'to_gate' and p.get('no_gate'):
+            # Keep tracking both tape edges through the bend. The usual stop-line
+            # search limit marks the start of the final stretch without a boom.
+            if self.travel-self.entered >= self.gate_limit:
+                self.change('finish')
+        elif self.phase == 'to_gate':
             if self.travel-self.entered > self.gate_limit:
                 return self.stop('missing_stop_line')
             if (self.line_count >= 3 and
@@ -446,9 +454,10 @@ class MissionManager:
                                 and self.detector_stamp-self.open_since >= p['gate_open_s']-1e-8)
             if self.can_release and self.release:
                 self.change('gate_cross')
-        if self.phase == 'gate_cross' and self.travel-self.entered > 1.:
+        if self.phase == 'gate_cross' and self.travel-self.entered > GATE_CROSS_M:
             self.change('finish')
-        if self.phase == 'finish' and self.travel-self.entered > p['finish_limit_m']:
+        finish_limit = p['finish_limit_m'] + (GATE_CROSS_M if p.get('no_gate') else 0.)
+        if self.phase == 'finish' and self.travel-self.entered > finish_limit:
             return self.stop('missing_finish')
         if self.phase == 'cross_line' and self.travel >= self.finish:
             self.change('done')

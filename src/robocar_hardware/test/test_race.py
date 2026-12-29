@@ -89,7 +89,8 @@ def test_ready_requires_preparation_same_boot_domain_and_unused_attempt(tmp_path
 
 
 @pytest.mark.parametrize('tty,answer', [(False, 'TRACK'), (True, ''), (True, 'START')])
-def test_no_drive_without_explicit_confirmation(monkeypatch, tty, answer):
+@pytest.mark.parametrize('flags', [{}, dict(no_light=True, no_gate=True)])
+def test_no_drive_without_explicit_confirmation(monkeypatch, tty, answer, flags):
     monkeypatch.setattr('robocar_hardware.stand.align', Mock())
     monkeypatch.setattr(race, 'prepared_boot', lambda _: 116)
     monkeypatch.setattr(race.sys, 'stdin', Mock(isatty=lambda: tty))
@@ -97,7 +98,7 @@ def test_no_drive_without_explicit_confirmation(monkeypatch, tty, answer):
     bench = Mock()
     monkeypatch.setattr(race, 'Bench', bench)
     with pytest.raises(RuntimeError, match='Отменено'):
-        race.race(23)
+        race.race(23, **flags)
     bench.assert_not_called()
 
 
