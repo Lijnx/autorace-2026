@@ -66,6 +66,11 @@ def replay(path):
         assert max(map(abs, after[267:291])) <= .055
         print('parking approach median (m):', np.median(before[267:291]), '->',
               np.median(after[267:291]))
+    if path.name.startswith('20261228T104823Z-race-141-'):
+        # A white divider appears to the left of the yellow tape during a right turn.
+        assert len(after) == 908
+        assert all(x is not None and -.12 <= x <= -.08 for x in after[612:])
+        assert after[619:622] == before[619:622]
 
 
 if __name__ == '__main__':

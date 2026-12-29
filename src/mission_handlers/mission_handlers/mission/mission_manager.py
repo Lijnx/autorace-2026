@@ -246,9 +246,12 @@ class MissionManager:
             self.green = 0
         self.image_stamp = stamp
         self.camera_fault = None
-        if (self.phase in ('to_parking', 'to_gate') and self.p.get('edge_memory_m')
-                and self.odom_stamp is not None and abs(stamp-self.odom_stamp) <= .15):
-            self.edges.observe(self.travel, self.pose, lane, detector, self.p)
+        if self.phase in ('to_parking', 'to_gate') and self.p.get('edge_memory_m'):
+            if self.odom_stamp is not None and abs(stamp-self.odom_stamp) <= .15:
+                self.edges.observe(self.travel, self.pose, lane, detector, self.p)
+            else:
+                # Only compare the two masks; do not map a poorly timed frame.
+                self.edges.retry_yellow(self.travel, lane, detector, self.p)
         if (self.phase == 'track' and self.p.get('lane_recovery_s') and lane.error is not None
                 and self.odom_stamp is not None and 0 <= stamp-self.odom_stamp <= .15):
             self.history.observe(stamp, self.pose, lane, detector, self.p)

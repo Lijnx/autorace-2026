@@ -35,6 +35,26 @@ class EdgeHistory:
         for samples in self.samples.values():
             samples.clear()
 
+    def retry_yellow(self, travel, lane, detector, p):
+        """On the gate bend, the white divider lies beyond the tracked yellow edge."""
+        yellow = self.samples['yellow']
+        if (lane.error is not None or len(yellow) < 3 or travel-yellow[-3][0] > p['edge_memory_m']
+                or not lane.yellow.any() or not lane.white.any()):
+            return
+        visible = lane.yellow.any(axis=1)
+        edge = lane.yellow.shape[1]-1-lane.yellow[:, ::-1].argmax(axis=1)
+        count, labels = cv2.connectedComponents(lane.white)
+        reject = np.zeros(count, dtype=bool)
+        for index in range(1, count):
+            part = labels == index
+            shared = visible & part.any(axis=1)
+            if shared.sum() >= p['pair_overlap_m']*detector.SCALE:
+                right = part.shape[1]-1-part[shared, ::-1].argmax(axis=1)
+                reject[index] = np.all(right < edge[shared])
+        if reject.any():
+            lane.white = np.where(reject[labels], 0, lane.white)
+            detector.select_target(lane)
+
     def observe(self, travel, pose, lane, detector, p):
         u, v = detector.origin
         scale = detector.SCALE
@@ -86,12 +106,14 @@ class EdgeHistory:
                 continue
             _, points = candidates[0]
             if not samples or travel-samples[-1][0] >= p['edge_spacing_m']:
-                pending.append((samples, points))
+                pending.append((color, points))
         if changed:
             detector.select_target(lane)
+        self.retry_yellow(travel, lane, detector, p)
         if lane.error is not None:
-            for samples, points in pending:
-                samples.append((travel, points))
+            for color, points in pending:
+                if getattr(lane, color).any():
+                    self.samples[color].append((travel, points))
 
 
 class LaneHistory:
