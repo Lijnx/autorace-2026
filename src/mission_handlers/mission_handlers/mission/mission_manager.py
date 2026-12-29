@@ -332,7 +332,8 @@ class MissionManager:
         if self.p.get('edge_memory_m') and self.phase in (
                 'to_parking', 'to_gate', 'finish', 'cross_line'):
             if self.odom_stamp is not None and abs(stamp-self.odom_stamp) <= .15:
-                self.edges.observe(self.travel, self.pose, lane, detector, self.p)
+                self.edges.observe(self.travel, self.pose, lane, detector, self.p,
+                                   gate_bend=self.phase == 'to_gate')
             else:
                 # Only compare the two masks; do not map a poorly timed frame.
                 self.edges.retry_yellow(self.travel, lane, detector, self.p)

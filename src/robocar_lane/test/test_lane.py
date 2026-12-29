@@ -147,6 +147,46 @@ def test_gate_bend_divider_or_glare_by_tracked_yellow(monkeypatch, detector, nam
     assert race.command(t+.02, lane.error, yaw, math.inf) == (0., 0., 'footprint')
 
 
+def test_gate_bend_new_far_end_on_boot_179(monkeypatch, detector):
+    from mission_handlers.mission.mission_manager import MissionManager
+    from mission_handlers.mission.recovery import rotation
+
+    p = PARAMS.copy()
+    for profile in ('race', 'race_robot'):
+        p.update(yaml.safe_load((HERE.parent/f'config/{profile}.yaml').read_text())
+                 ['lane_follower']['ros__parameters'])
+    det = LaneDetector(detector.k, [], p)
+    road = frame('gate179_road')
+    monkeypatch.setattr(cv2, 'remap', lambda *args: road)
+    # Three previous yellow inner edges, every third row of the projection.
+    history = [
+        ((.0265, -.0004, -.0500), 42, [117, 115, 113, 110, 109, 108, 106, 102, 102, 99, 96,
+                                      95, 93, 91, 90, 87, 87, 85, 83, 82, 80, 80, 79, 77, 76]),
+        ((.0497, -.0022, -.0887), 45, [114, 112, 111, 109, 107, 107, 103, 102, 99, 97, 96,
+                                      94, 92, 90, 88, 87, 85, 84, 82, 81, 80, 79, 77, 76]),
+        ((.0726, -.0046, -.1206), 51, [112, 111, 109, 108, 104, 103, 101, 98, 98, 96, 94,
+                                      91, 89, 88, 86, 85, 84, 82, 81, 80, 78, 78, 77]),
+    ]
+    for phase, shift in [('to_gate', 0.), ('to_gate', .20), ('finish', 0.)]:
+        race = MissionManager(p)
+        race.change(phase)
+        for pose, top, cols in history:
+            pixels = np.column_stack((cols, top + 3*np.arange(len(cols))))
+            points = (det.origin-pixels)[:, ::-1]/det.SCALE
+            mapped = points @ rotation(pose[2]).T + pose[:2] + [0., shift]
+            race.edges.samples['yellow'].append((pose[0], mapped))
+        race.odom(1., (.1448, -.0169, -.2384), .12, -.24)
+        race.travel = .146
+        lane = det.detect(road)
+        assert lane.error is None
+        race.image(1., lane, det)
+        if phase == 'to_gate' and not shift:
+            assert lane.error == pytest.approx(-.10, abs=.01)
+            assert not lane.white.any()
+        else:
+            assert lane.error is None
+
+
 def test_gate_line_rejects_glare_on_boot_147(detector):
     from mission_handlers.stop_line.stop_line_handler import line_distance
 

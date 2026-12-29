@@ -60,7 +60,7 @@ class EdgeHistory:
             lane.white = np.where(reject[labels], 0, lane.white)
             detector.select_target(lane)
 
-    def observe(self, travel, pose, lane, detector, p):
+    def observe(self, travel, pose, lane, detector, p, *, gate_bend=False):
         u, v = detector.origin
         scale = detector.SCALE
         rot = rotation(pose[2])
@@ -95,9 +95,22 @@ class EdgeHistory:
                 rows = np.flatnonzero(part.any(axis=1))
                 cols = (mask.shape[1]-1-part[rows, ::-1].argmax(axis=1)
                         if color == 'yellow' else part[rows].argmax(axis=1))
-                if distances is not None and np.median(distances[rows, cols]) > (
-                        p['edge_tolerance_m']*scale):
-                    continue
+                if distances is not None:
+                    offsets = distances[rows, cols]
+                    tolerance = p['edge_tolerance_m']*scale
+                    if np.median(offsets) > tolerance:
+                        if not gate_bend or color != 'yellow':
+                            continue
+                        # On the gate bend the newly visible far end can be
+                        # longer than the mapped tape. Require a continuous
+                        # match at lookahead (autorace-team follow_visible_tape).
+                        supported = np.zeros(len(mask), dtype=bool)
+                        supported[rows] = offsets <= tolerance
+                        changes = np.flatnonzero(np.diff(supported, prepend=False, append=False))
+                        target = v-round(p['lookahead_m']*scale)
+                        if not any(a <= target < b and b-a >= p['min_tape_m']*scale
+                                   for a, b in changes.reshape(-1, 2)):
+                            continue
                 points = np.column_stack((v-rows, u-cols))/scale
                 candidates.append((index, points @ rot.T + pose[:2]))
             if len(candidates) < count-1:
